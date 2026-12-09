@@ -35,6 +35,8 @@ final class SettingsModel: ObservableObject {
     let configStore: ConfigStore
     let stateManager: StateManager
     let host: TouchBarHost
+    let isAdHocSigned: Bool
+    let isInstalledInApplications: Bool
 
     @Published var config: AppConfig
     @Published var lastError: String?
@@ -48,6 +50,10 @@ final class SettingsModel: ObservableObject {
     @Published var selectedItemIndex: Int?
     @Published var activeStateId: String
 
+    private var isApplyingLocalEdit = false
+    private var axNotificationObserver: NSObjectProtocol?
+    private var axRefreshWork: DispatchWorkItem?
+
     init(
         configStore: ConfigStore,
         stateManager: StateManager,
@@ -57,6 +63,8 @@ final class SettingsModel: ObservableObject {
         self.configStore = configStore
         self.stateManager = stateManager
         self.host = host
+        self.isAdHocSigned = SystemDiagnostics.isAdHocSigned
+        self.isInstalledInApplications = LaunchAtLogin.isInstalledInApplications
         let current = configStore.currentConfig
         self.config = current
         self.lastError = configStore.lastError
@@ -75,9 +83,40 @@ final class SettingsModel: ObservableObject {
         config.state(for: selectedStateId)
     }
 
+    var isControlStripVisible: Bool {
+        SystemDiagnostics.isControlStripVisible(for: controlStripMode)
+    }
+
+    func startObserving() {
+        guard axNotificationObserver == nil else { return }
+        axNotificationObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.scheduleAccessibilityRefresh()
+            }
+        }
+    }
+
+    func stopObserving() {
+        axRefreshWork?.cancel()
+        axRefreshWork = nil
+        if let observer = axNotificationObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+            axNotificationObserver = nil
+        }
+    }
+
     func syncFromStore() {
-        lastError = configStore.lastError
-        lastWarning = configStore.lastWarning
+        guard !isApplyingLocalEdit else { return }
+        if lastError != configStore.lastError {
+            lastError = configStore.lastError
+        }
+        if lastWarning != configStore.lastWarning {
+            lastWarning = configStore.lastWarning
+        }
         let storeConfig = configStore.currentConfig
         if config != storeConfig {
             config = storeConfig
@@ -101,33 +140,70 @@ final class SettingsModel: ObservableObject {
     func commitImmediate(_ mutate: (inout AppConfig) -> Void) {
         var updated = config
         mutate(&updated)
+        guard updated != config else { return }
+        isApplyingLocalEdit = true
         config = updated
         configStore.save(updated)
-        lastError = configStore.lastError
-        lastWarning = configStore.lastWarning
+        isApplyingLocalEdit = false
+        if lastError != configStore.lastError {
+            lastError = configStore.lastError
+        }
+        if lastWarning != configStore.lastWarning {
+            lastWarning = configStore.lastWarning
+        }
     }
 
     func commitDebounced(_ mutate: (inout AppConfig) -> Void) {
         var updated = config
         mutate(&updated)
+        guard updated != config else { return }
+        isApplyingLocalEdit = true
         config = updated
         configStore.applyAndScheduleSave(updated)
-        lastWarning = configStore.lastWarning
+        isApplyingLocalEdit = false
+        if lastWarning != configStore.lastWarning {
+            lastWarning = configStore.lastWarning
+        }
     }
 
     func refreshSystemStatus() {
-        launchAtLoginStatus = LaunchAtLogin.status
-        isAccessibilityTrusted = SystemDiagnostics.isAccessibilityTrusted
-        controlStripMode = SystemDiagnostics.controlStripMode
+        let login = LaunchAtLogin.status
+        if launchAtLoginStatus != login {
+            launchAtLoginStatus = login
+        }
+        let trusted = SystemDiagnostics.isAccessibilityTrusted
+        if isAccessibilityTrusted != trusted {
+            isAccessibilityTrusted = trusted
+        }
+        if trusted {
+            stateManager.refreshGlobalMonitorsIfNeeded()
+        }
+        let strip = SystemDiagnostics.controlStripMode
+        if controlStripMode != strip {
+            controlStripMode = strip
+        }
+    }
+
+    func requestAccessibilityPermission() {
+        _ = SystemDiagnostics.requestAccessibilityPrompt()
+        refreshSystemStatus()
+        scheduleAccessibilityRefresh()
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
         switch LaunchAtLogin.setEnabled(enabled) {
         case .success(let status):
-            launchAtLoginStatus = status
-            launchAtLoginError = nil
+            if launchAtLoginStatus != status {
+                launchAtLoginStatus = status
+            }
+            if launchAtLoginError != nil {
+                launchAtLoginError = nil
+            }
         case .failure(let error):
-            launchAtLoginStatus = LaunchAtLogin.status
+            let status = LaunchAtLogin.status
+            if launchAtLoginStatus != status {
+                launchAtLoginStatus = status
+            }
             launchAtLoginError = error.localizedDescription
         }
     }
@@ -140,5 +216,16 @@ final class SettingsModel: ObservableObject {
     func resetConfigToDefault() {
         configStore.resetToDefault()
         syncFromStore()
+    }
+
+    private func scheduleAccessibilityRefresh() {
+        axRefreshWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.refreshSystemStatus()
+            }
+        }
+        axRefreshWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250), execute: work)
     }
 }

@@ -31,6 +31,7 @@ struct SettingsGeneralTab: View {
                             Button("Open Login Items…") {
                                 LaunchAtLogin.openLoginItemsSettings()
                             }
+                            .controlSize(.small)
                         }
                     }
                 }
@@ -41,10 +42,11 @@ struct SettingsGeneralTab: View {
                         .foregroundStyle(.red)
                 }
 
-                if !LaunchAtLogin.isInstalledInApplications {
-                    Text("Tip: Launch at Login works best when TouchBarCanvas.app is installed in /Applications via ./scripts/install.sh.")
+                if !model.isInstalledInApplications {
+                    Text("Running from \(SystemDiagnostics.runningBundlePath). Launch at Login works best when installed to /Applications via ./scripts/install.sh.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
             }
 
@@ -94,26 +96,47 @@ struct SettingsGeneralTab: View {
                         } else {
                             Label("Not Granted", systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
-                            Button("Open Accessibility Settings…") {
+                            Button("Prompt…") {
+                                model.requestAccessibilityPermission()
+                            }
+                            .controlSize(.small)
+                            Button("Open Settings…") {
                                 SystemDiagnostics.openAccessibilitySettings()
                             }
+                            .controlSize(.small)
                         }
+
+                        Button {
+                            model.refreshSystemStatus()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Recheck System Permissions")
                     }
                 }
 
                 if !model.isAccessibilityTrusted {
-                    Text("Accessibility access is needed for the Escape key, synthetic keystrokes, and global modifier peek.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Accessibility access is needed for the Escape key, synthetic keystrokes, and global modifier peek.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        if model.isAdHocSigned {
+                            Text("This build is ad-hoc signed, so rebuilding changes its signature. If TouchBar Canvas already appears enabled in System Settings, remove it (–) and re-add it, or sign with a \"TouchBar Canvas Dev\" certificate.")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
                 }
 
                 LabeledContent("Control Strip Mode") {
                     Text(model.controlStripMode ?? "Default (Not Set)")
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(SystemDiagnostics.isControlStripVisible ? Color.primary : Color.orange)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(model.isControlStripVisible ? Color.primary : Color.orange)
                 }
 
-                if !SystemDiagnostics.isControlStripVisible {
+                if !model.isControlStripVisible {
                     Text("Control Strip is not set to appWithControlStrip or fullControlStrip. Run ./scripts/install.sh --configure-touchbar to configure it.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -124,6 +147,8 @@ struct SettingsGeneralTab: View {
                 LabeledContent("Path") {
                     Text(model.configStore.configURL.path)
                         .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                         .textSelection(.enabled)
                         .foregroundStyle(.secondary)
                 }
@@ -147,6 +172,18 @@ struct SettingsGeneralTab: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            model.refreshSystemStatus()
+        }
+        .task(id: model.isAccessibilityTrusted) {
+            guard !model.isAccessibilityTrusted else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                if Task.isCancelled { break }
+                model.refreshSystemStatus()
+                if model.isAccessibilityTrusted { break }
+            }
+        }
         .confirmationDialog(
             "Reset Configuration to Defaults?",
             isPresented: $ui.showResetConfirm,

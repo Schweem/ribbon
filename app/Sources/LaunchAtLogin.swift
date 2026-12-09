@@ -2,6 +2,7 @@
 
 import AppKit
 import ApplicationServices
+import Security
 import ServiceManagement
 
 @MainActor
@@ -75,13 +76,46 @@ enum SystemDiagnostics {
         AXIsProcessTrusted()
     }
 
+    @discardableResult
+    static func requestAccessibilityPrompt() -> Bool {
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
+    static var isAdHocSigned: Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
+        var staticCode: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return false }
+        var infoCF: CFDictionary?
+        let status = SecCodeCopySigningInformation(
+            staticCode,
+            SecCSFlags(rawValue: kSecCSSigningInformation),
+            &infoCF
+        )
+        guard status == errSecSuccess,
+              let info = infoCF as? [String: Any],
+              let flags = info[kSecCodeInfoFlags as String] as? UInt32 else {
+            return false
+        }
+        return (flags & SecCodeSignatureFlags.adhoc.rawValue) != 0
+    }
+
+    static var runningBundlePath: String {
+        Bundle.main.bundlePath
+    }
+
     static var controlStripMode: String? {
         UserDefaults(suiteName: "com.apple.touchbar.agent")?.string(forKey: "PresentationModeGlobal")
     }
 
-    static var isControlStripVisible: Bool {
-        guard let mode = controlStripMode else { return false }
+    static func isControlStripVisible(for mode: String?) -> Bool {
+        guard let mode else { return false }
         return mode == "appWithControlStrip" || mode == "fullControlStrip"
+    }
+
+    static var isControlStripVisible: Bool {
+        isControlStripVisible(for: controlStripMode)
     }
 
     static func openAccessibilitySettings() {
