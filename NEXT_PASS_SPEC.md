@@ -1,262 +1,180 @@
-# TouchBar Canvas — Next Pass Spec (v1.1 Handover)
+# TouchBar Canvas — Phase 3 Handover Spec (Hardening, Modularization & Tests)
 
-> **Purpose:** Self-contained implementation spec for a fresh agent session to take **TouchBar Canvas** from a solid v1 foundation to a rock-solid daily driver with a cohesive icon system and scriptable telemetry widgets.
+> **Purpose:** Self-contained implementation spec for a fresh agent session (Hydrogen) to complete **Phase 3**: enforce true Swift 6 strict concurrency in build/test scripts, close the remaining edge-case bugs from the post-Pass 2 audit, extract `ScreenshotOverlayMonitor` out of `StateManager.swift`, clean up git tracking of `build/`, and expand unit test coverage.
 >
-> **Baseline:** Read [README.md](README.md) and [SPEC.md](SPEC.md) first. The existing app compiles via `./scripts/build.sh` with zero external dependencies under Swift 6 (`@MainActor` strict concurrency).
+> **Baseline:** Read [README.md](README.md) and [SPEC.md](SPEC.md) first. The repo sits cleanly at Pass 2 (`02ad966`) with `./scripts/build.sh` and `./scripts/test.sh` passing.
 
 ---
 
 ## Global Invariants (Do Not Break)
 
-1. **Zero external dependencies.** Keep `./scripts/build.sh` as a single `swiftc` invocation against system frameworks + runtime `dlopen` for private frameworks.
-2. **Swift 6 concurrency clean.** All AppKit/UI/state types remain `@MainActor`; timers, `DispatchSource`, and CoreAudio callbacks hop cleanly to `@MainActor`.
-3. **Never break a live Touch Bar on bad input.** Config errors, bad telemetry JSON, or missing scripts degrade gracefully and never crash the bar.
-4. **OLED-first aesthetics.** Pure black (`#000000`) background, restrained low-alpha pills, pixel shifting, and idle dimming remain first-class.
-5. **Preserve user configs.** Never overwrite an existing `~/.config/touchbar-canvas/config.json`. All new config fields must be optional with sensible defaults.
+1. **Zero external dependencies.** Keep `./scripts/build.sh` and `./scripts/test.sh` as single `swiftc` invocations against system frameworks + runtime `dlopen` for private frameworks.
+2. **True Swift 6 strict concurrency.** After Step 1, both `./scripts/build.sh` and `./scripts/test.sh` MUST compile with `-swift-version 6` with **zero warnings and zero errors**.
+3. **Never break a live Touch Bar on bad input.** Config errors, bad telemetry JSON, missing files, or failing scripts degrade gracefully and never crash the bar.
+4. **OLED-first aesthetics & lifecycle hygiene.** Preserve pixel shifting, idle dimming, `mount()`/`unmount()` resource cleanup, and clean `SIGTERM`/`SIGINT` teardown.
+5. **Preserve user configs.** Never overwrite an existing `~/.config/touchbar-canvas/config.json`. Do not make breaking schema changes.
 
 ---
 
-## Step 1 — Dialed Daily Driver (Footgun Remediation & Ergonomics)
+## Step 1 — Enforce True Swift 6 Concurrency Compilation
 
-Goal: Eliminate every subtle UX, hardware, Auto Layout, lifecycle, and dev-workflow footgun found in the v1 audit before layering new features on top.
+### Problem
+`SPEC.md` and `README.md` document the codebase as Swift 6 concurrency clean, but `scripts/build.sh` and `scripts/test.sh` currently omit `-swift-version 6` (compiling in Swift 5 mode). Running `swiftc -swift-version 6 -typecheck` fails on `app/Sources/PrivateTB.swift:7` (`private static let dfr`) because `enum PrivateTB` is not `@MainActor`-isolated.
 
-### 1.1 Fix One-Way Trap into `native` Mode
-* **Files:** `app/Sources/TouchBarHost.swift`, `app/Sources/StateManager.swift`, `app/Sources/StockWidgets.swift`, `config/default-config.json`, `app/Sources/Config.swift`
-* **Problem:**
-  * In `default-config.json`, `"Stock"` (`stateButton` → `target: "native"`) only appears inside the Option-peek `controls` state. Because `peekStateId` outranks `manualStateId`, tapping `"Stock"` while holding Option gives no immediate feedback until Option is released.
-  * Entering `native` sets `PrivateTB.setControlStripPresence(Self.trayId, false)`, hiding the Control Strip tray button too—leaving zero Touch Bar path back to `main`.
-* **Spec:**
-  1. In `TouchBarHost.apply()`, when entering a `native` state, dismiss `bar` as before, **but keep `PrivateTB.setControlStripPresence(Self.trayId, true)`** so the tray item remains tappable in the macOS Control Strip.
-  2. Wire the Control Strip tray item's action to a new `TouchBarHost.handleTrayTap()` method: if currently in `native`, call `stateManager.toggleNative()` to return to the previous custom state; otherwise `reapply()`.
-  3. In `StateManager.selectManual(_:)` and `toggleNative()`, clear any active `peekStateId` (and cancel `peekDebounceWork`) so tapping a state button inside a peeked state takes effect immediately.
-  4. Update the `"Stock"` button in `controls` (`default-config.json` and `Config.swift`) to use `onTap: { "action": "toggleNative" }` (or have `StateButtonWidget` call `toggleNative()` when targeting a native state).
+### Files
+* `app/Sources/PrivateTB.swift`
+* `scripts/build.sh`
+* `scripts/test.sh`
 
-### 1.2 Auto-Unmute on Volume Scrub + Fallback Cleanup
-* **Files:** `app/Sources/SystemServices.swift`
-* **Problem:** `VolumeService.setVolume(_:)` sets `VirtualMainVolume` without clearing `kAudioDevicePropertyMute`, while `VolumeWidget.update(_:)` computes `effective = isMuted ? 0 : volume`. Scrubbing up while muted looks stuck at `0%` and produces no sound.
-* **Spec:**
-  1. When `setVolume(_ value: Float)` succeeds and `clamped > 0.01 && state.isMuted`, also write `UInt32(0)` to `kAudioDevicePropertyMute` (if settable) and set `state.isMuted = false` before `notifySubscribers()`.
-  2. In the NX fallback branch (devices without `VirtualMainVolume`), track an explicit step accumulator (`fallbackDeltaAccumulator`) so a single NX step fires per `~0.0625` (1/16th) scrubbed rather than drifting from raw `clamped`.
-
-### 1.3 Built-In Display Brightness & Keyboard Backlight Guardrails
-* **Files:** `app/Sources/SystemServices.swift`
-* **Problem:**
-  * `BrightnessService` targets `CGMainDisplayID()` and ignores the `Int32` status returned by `DisplayServicesSetBrightness`. When docked with an external monitor set as primary, the slider moves without changing brightness on the MacBook display.
-  * `KeyboardBrightnessService.refresh()` clamps `-1` return values to `0`, hiding failure/unavailable states.
-* **Spec:**
-  1. Add a helper `BrightnessService.targetDisplayID() -> CGDirectDisplayID` that enumerates online displays (`CGGetOnlineDisplayList`) and prefers the first display where `CGDisplayIsBuiltin(id) != 0`, falling back to `CGMainDisplayID()`.
-  2. In `BrightnessService.setBrightness(_:)`, check `setFn(displayID, clamped) == 0`. Only return early on `0`; otherwise fall through to the NX brightness key fallback.
-  3. In `KeyboardBrightnessService.refresh()`, if the returned `Float` is `< 0` (e.g. `-1` when keyboard backlight isn't available), bail out instead of clamping to `0`.
-
-### 1.4 Auto Layout Width Ownership & Scrub Sensitivity
-* **Files:** `app/Sources/WidgetCore.swift`, `app/Sources/TouchBarHost.swift`, `app/Sources/StockWidgets.swift`
-* **Problem:**
-  * `TouchBarHost.apply()` adds `view.widthAnchor.constraint(equalToConstant: CGFloat(width)).isActive = true` for any item with `item.width`, conflicting with `ExpandableScrubView`'s animated `widthConstraint` when a user specifies `width` on an `expand` widget.
-  * `bar`-style volume/brightness widgets compute pan sensitivity from `barWidth` (72 -> 90) even when stretched to `item.width: 170`.
-  * `ScrubPillView.intrinsicContentSize` hardcodes height `28` instead of storing/returning `pillHeight`.
-* **Spec:**
-  1. Add `var managesOwnWidth: Bool { get }` to `TouchBarWidget` (default `false` in protocol extension).
-  2. Return `true` in `SpacerWidget`, and in `VolumeWidget` / `BrightnessWidget` when `style == "expand"` or `style == "pill"`.
-  3. In `TouchBarHost.apply()`, only apply `item.width` when `!widget.managesOwnWidth`.
-  4. In `bar`-style `VolumeWidget` / `BrightnessWidget`, compute scrub sensitivity from `max(scrubBar?.bounds.width ?? barWidth, 90)` dynamically inside `onPanDelta`.
-  5. Store `pillHeight` on `ScrubPillView` and use it in `intrinsicContentSize`.
-
-### 1.5 `TouchTile` Gesture Disambiguation & Tactile Highlight
-* **Files:** `app/Sources/WidgetCore.swift`
-* **Problem:** `NSClickGestureRecognizer`, `NSPressGestureRecognizer`, and `NSPanGestureRecognizer` are attached simultaneously without `NSGestureRecognizerDelegate` rules (risk of accidental taps during pan/long-press), and there is zero visual feedback on touch-down.
-* **Spec:**
-  1. Conform `TouchTile` to `NSGestureRecognizerDelegate`:
-     * Prevent `click` from firing when `pan` or `longPress` recognizes (`gestureRecognizer(_:shouldRequireFailureOf:)` or suppressing tap while a pan/long-press is active).
-     * Allow `pan` to start promptly without waiting for `longPress` failure.
-  2. Add subtle touch-down feedback (e.g., momentary subtle white overlay or alpha/brightness lift on `touchesBegan` / gesture `.began`, restored smoothly on `touchesEnded` / `touchesCancelled` / `.ended`). Keep it restrained and OLED-safe.
-
-### 1.6 Lifecycle, Wake Monitors, Single-Instance, & Signal Handling
-* **Files:** `app/Sources/TouchBarHost.swift`, `app/Sources/main.swift`
-* **Problem:**
-  * Entering `native` mode or sleep while dimmed cancels `idleDimTimer` without calling `removeActivityWakeMonitors()`, leaking global `.mouseMoved`/`.keyDown` monitors.
-  * Double-launching `TouchBarCanvas.app` creates two competing processes fighting over `DFRFoundation`.
-  * `pkill -x TouchBarCanvas` sends `SIGTERM`, which kills AppKit immediately without running `applicationWillTerminate` (`teardown()`).
-* **Spec:**
-  1. Call `removeActivityWakeMonitors()` and reset `isDimmed = false` + `rootContainer.alphaValue = 1.0` in `TouchBarHost.apply()` when entering `native` mode, and call `removeActivityWakeMonitors()` in `handleSleep()`.
-  2. In `AppDelegate.applicationDidFinishLaunching`, check `NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")`—if another instance is already running, log a notice to `stderr` and terminate cleanly before touching `DFRFoundation`.
-  3. Install `DispatchSource.makeSignalSource` for `SIGTERM` and `SIGINT` (with `signal(SIGTERM, SIG_IGN)` / `signal(SIGINT, SIG_IGN)`) that dispatches `NSApp.terminate(nil)` onto `@MainActor` so `pkill` and Ctrl+C always restore the stock Touch Bar cleanly.
-
-### 1.7 `PixelShifter` Cleanup & Config Parity
-* **Files:** `app/Sources/PixelShift.swift`, `app/Sources/TouchBarHost.swift`, `app/Sources/main.swift`
-* **Problem:**
-  * `pixelShift.intervalSeconds` in config is ignored (`interval` is a `let` constant `90`).
-  * `TouchBarHost` runs a 5-second `shiftObserverTimer` polling `pixelShifter.currentOffset` forever (even during sleep or `native` mode).
-  * `PixelShiftContainer` / `wrap(_:)` is unused Route A dead code.
-  * Toggling `OLED Pixel Shift` in the menu bar takes up to 5 seconds to recenter and is overwritten on config reload.
-* **Spec:**
-  1. Remove unused `PixelShiftContainer`, `WeakContainer`, `wrap(_:)`, and `resetContainers()` from `PixelShift.swift`.
-  2. Add `var onOffsetChanged: ((CGPoint) -> Void)?` and `func configure(enabled: Bool, interval: TimeInterval)` to `PixelShifter` (restarting the timer only when `interval` changes; firing `onOffsetChanged` immediately when toggled off or when orbiting).
-  3. Remove `shiftObserverTimer` from `TouchBarHost`; bind `pixelShifter.onOffsetChanged` directly to `syncPixelShiftOffset()`.
-  4. Pause `pixelShifter` when in `native` mode and resume when returning to a custom state.
-
-### 1.8 Small Bug Fixes & Config Hygiene
-* **Files:** `app/Sources/WidgetCore.swift`, `app/Sources/StockWidgets.swift`, `app/Sources/ConfigStore.swift`, `app/Sources/Config.swift`, `scripts/build.sh`
-* **Spec:**
-  1. **`PillLabel` dynamic `setTitle`:** Always build `PillLabel` using `stack` (even when initially icon-only, centering `stack` and applying `minWidth`) so calling `setTitle(_:)` later on an initially icon-only pill works reliably.
-  2. **`BatteryWidget` hidden state when wrapped:** Handle `item.onTap`/`item.onLongPress` directly inside `BatteryWidget` (`handlesConfigGestures = true`) and toggle `view.isHidden` on the root `TouchTile` (or root view) so `contentStack.detachesHiddenViews` collapses it cleanly without leaving a blank gap.
-  3. **`MediaWidget` compact swipe:** Reset `swipeAcc` and `didTrigger` inside `onPanActive(false)` instead of a `300ms` timer so lingering drags never double-fire.
-  4. **Semantic config validation in `ConfigStore`:** After decoding `AppConfig`, validate:
-     * `states` is non-empty and `defaultState` exists in `states`.
-     * All `appRules[].state` and `modifierPeeks[].state` reference existing state IDs.
-     * All `modifierPeeks[].modifier` names are recognized (`option`, `alt`, `control`, `ctrl`, `command`, `cmd`, `shift`, `fn`, `function`).
-     * Surface warnings via `lastWarning: String?` (or `lastError`) so typos are visible in the menu bar instead of silently failing.
-  5. **Single source of truth for default config:** Copy `config/default-config.json` into `TouchBarCanvas.app/Contents/Resources/default-config.json` in `scripts/build.sh`. In `ConfigStore.seedDefaultIfNeeded()`, copy that bundled JSON file verbatim (preserving human-friendly formatting instead of `.sortedKeys`), falling back to encoding `AppConfig.default` only if the bundled resource is missing.
-  6. **Stable dev signing in `scripts/build.sh`:**
-     * Support `TBC_SIGN_IDENTITY` env var. If unset, auto-detect a certificate named `"TouchBar Canvas Dev"` (or fallback to `-`) via `security find-identity -v -p codesigning`.
-     * Document the 1-minute Keychain self-signed certificate creation command in `README.md` so Accessibility grants survive rebuilds during development.
-
-### Step 1 Verification Checklist
-- [ ] `./scripts/build.sh` compiles with **zero warnings / zero errors** under Swift 6.
-- [ ] Option-peek → tap `"Stock"` → immediately enters `native` mode, Control Strip tray button stays visible, tapping tray button returns to `main`.
-- [ ] Mute system audio, then scrub volume slider up → system auto-unmutes and bar tracks smoothly.
-- [ ] Set `"width": 60` on an `expand` brightness or volume widget in config → expands smoothly without Auto Layout constraint errors.
-- [ ] Docked / external monitor as primary: brightness slider still adjusts built-in MacBook display.
-- [ ] `pkill -x TouchBarCanvas` cleanly restores stock Touch Bar; launching `.app` twice does not spawn a second instance.
-- [ ] Editing `pixelShift.intervalSeconds` or toggling OLED Pixel Shift takes effect immediately.
+### Spec
+1. Annotate `enum PrivateTB` with `@MainActor` in `app/Sources/PrivateTB.swift` (all callers — `AppDelegate` and `TouchBarHost` — are already `@MainActor`).
+2. Add `-swift-version 6` to the `swiftc` invocation in `scripts/build.sh`.
+3. Add `-swift-version 6` to the `swiftc` invocation in `scripts/test.sh`.
+4. Verify both `./scripts/build.sh` and `./scripts/test.sh` compile cleanly with **zero warnings and zero errors** under `-swift-version 6`.
 
 ---
 
-## Step 2 — Icon & Brand Cohesion (3 Surfaces)
+## Step 2 — Targeted Edge-Case Bug Fixes
 
-Goal: Replace placeholder `"TB"` / `"TB·Main"` strings with a crisp, native-feeling macOS icon family across all three surfaces where the app appears.
+### 2.1 `StateManager.toggleNative()` Stuck When Entered via an `appRule`
+* **File:** `app/Sources/StateManager.swift` (`toggleNative()`, lines 118–129)
+* **Problem:** When the frontmost app matches an `appRule` targeting `native` (e.g., Xcode on startup) and `previousCustomStateId` is `nil`, tapping the Control Strip tray icon calls `stateManager.toggleNative()` → `clearManual()`. Because `appRuleStateId` is still `"native"`, `effectiveStateId` remains `"native"` and the user cannot escape back to TouchBar Canvas via the tray button.
+* **Spec:**
+  1. In `toggleNative()`, when currently on a `native` state:
+     * If `previousCustomStateId` exists, resolves to a valid non-native state in `config`, and differs from `current.id`: call `selectManual(prev)`.
+     * Otherwise, determine whether clearing manual override would still land on a native state (i.e., `appRuleStateId` resolves to a native state, or `config.defaultState` is native).
+     * If clearing manual would stay native, call `selectManual(fallback)` where `fallback` is `config.defaultState` (if non-native) or the first state in `config.states` where `!$0.isNative`.
+     * Otherwise call `clearManual()`.
+  2. Guard against infinite/no-op behavior if a user's config defines *only* native states (do nothing cleanly).
 
-### 2.1 Align on Concept Before Finalizing `.icns`
-Three proposed directions for **TouchBar Canvas** (confirm preference with the user before finalizing `.icns`, or generate 2–3 quick visual previews first):
-* **A. "The Luminous Strip" (Hardware-native / Apple-esque):** Deep OLED-black macOS squircle with a recessed glass Touch Bar capsule across the center holding 3–4 minimal glowing modular pills (subtle teal slider + subtle white/amber accent capsules).
-* **B. "Modular Rhythm" (Swiss / Teenage Engineering utilitarian):** Matte anodized dark graphite squircle with crisp geometric rounded pills of varied lengths along a horizontal baseline, with one signature accent pill signaling customization.
-* **C. "Capacitive Scrub" (Kinetic / tactile):** Minimal dark strip with a luminous active slider pill in motion emphasizing direct-touch scrubbability.
+### 2.2 `TelemetryWidget` File-Mode Staleness on Identical Rewrites
+* **File:** `app/Sources/TelemetryWidget.swift` (`readFile(at:force:)`, lines 213–243)
+* **Problem:** When a file-mode telemetry script rewrites the exact same JSON bytes (e.g., quota unchanged at `83%` and `updatedAt` omitted so staleness relies on file `mtime`), `if !force, let lastRawBytes, lastRawBytes == data { return }` returns *before* updating `lastFileMtime`. As a result, a live-updated tile falsely goes stale after `staleAfterSeconds`, and even after a fresh rewrite it stays visually dimmed until the 30s `stalenessTimer` fires.
+* **Spec:**
+  1. In `readFile(at:force:)`, read the file's `.modificationDate` and update `lastFileMtime` **before** checking `if !force, let lastRawBytes, lastRawBytes == data`.
+  2. In that identical-bytes early-return branch: if `let payload = lastPayload`, check `isStale(payload) != lastRenderedStale` and call `renderPayload(payload)` if staleness changed (e.g., transitioning back from stale to fresh immediately upon file rewrite).
+  3. Extract small, clean `internal static` pure helpers on `TelemetryWidget` (or a `TelemetryLogic` helper) for staleness calculation (`isStale(payload:fileMtime:receivedAt:staleAfterOption:now:)`) and auto-color selection (`autoColorName(forProgress:mode:)` or `resolveAutoColor(progress:mode:)`) so `scripts/test.sh` can exercise them deterministically without waiting on wall-clock timers.
 
-### 2.2 Three Surfaces to Ship
-1. **Menu Bar Template Icon (`app/Sources/AppIcons.swift` or bundled PDF):**
-   * Crisp `18×18pt` monochrome vector glyph (`image.isTemplate = true`) drawn cleanly in CoreGraphics/AppKit (`NSImage(size:flipped:drawingHandler:)`): a rounded horizontal Touch Bar outline containing 3 asymmetrical inner capsules (`[ ▪  ━━━  ▪ ]`), so it reads unmistakably as "customizable Touch Bar" at 16–18pt in both Light and Dark Mode.
-   * When `configStore.lastError != nil`, render a variant with a small warning badge/exclamation indicator (or tint).
-   * Default menu bar appearance: template icon only (clean, uncluttered). Add a toggleable menu item `"Show State Name in Menu Bar"` (persisted via `UserDefaults`) for users who like seeing the active state name alongside the icon.
-2. **Touch Bar Control Strip Tray Icon (`TouchBarHost.swift`):**
-   * Replace `NSButton(title: "TB", ...)` with an `NSButton(image: AppIcons.touchBarTrayIcon(), target: self, action: #selector(handleTrayTap))` using a crisp OLED-optimized `20×20pt` template glyph matching the menu bar icon.
-   * Visible in `native` mode as a one-tap button to return to TouchBar Canvas.
-3. **macOS App Icon (`app/Resources/AppIcon.icns`):**
-   * Generate a full `.iconset` (`16, 32, 64, 128, 256, 512, 1024` + `@2x`) and compile via `iconutil -c icns` into `app/Resources/AppIcon.icns`.
-   * Add `<key>CFBundleIconFile</key><string>AppIcon</string>` to `app/Info.plist`.
-   * Update `scripts/build.sh` to copy `app/Resources/*` into `$APP/Contents/Resources/`.
-
-### Step 2 Verification Checklist
-- [ ] Menu bar shows crisp template icon in both Light and Dark Mode, plus clear visual state on config error.
-- [ ] Touch Bar Control Strip shows the matching glyph (not `"TB"`) when in `native` mode, and tapping it returns to custom mode.
-- [ ] Finder, Spotlight, and System Settings → Accessibility display the compiled `AppIcon.icns`.
-
----
-
-## Step 3 — Scriptable Telemetry Widget (`telemetry`)
-
-Goal: Unlock the original `touchbar-layers` use case (live AI usage limits like Claude / Codex / Gemini, git branch / CI status, Pomodoro, VPN, custom meters) cleanly **without coupling the Swift binary to any external API, Node.js, Python, or provider-specific scraper**.
-
-### 3.1 Widget Registration & Config Schema
-Register a new built-in widget type `"telemetry"` (alias `"meter"` optional) in a new file `app/Sources/TelemetryWidget.swift` and register it in `StockWidgets.registerAll(in:)`.
-
-Example `ItemConfig`:
-```json
-{
-  "type": "telemetry",
-  "id": "claude-quota",
-  "options": {
-    "source": "file",
-    "path": "~/.cache/touchbar-canvas/claude.json",
-    "staleAfterSeconds": 900,
-    "placeholder": "Claude N/A",
-    "barWidth": 44
-  },
-  "onTap": { "action": "launchApp", "app": "com.anthropic.claudefordesktop" },
-  "onLongPress": { "action": "shell", "command": "~/.config/touchbar-canvas/scripts/refresh-claude.sh" }
-}
-```
-
-Command-polling variant (for simple stateless scripts like git status / CPU / VPN):
-```json
-{
-  "type": "telemetry",
-  "id": "vpn-status",
-  "options": {
-    "source": "command",
-    "command": "~/.config/touchbar-canvas/scripts/vpn-status.sh",
-    "intervalSeconds": 15,
-    "timeoutSeconds": 3
-  }
-}
-```
-
-### 3.2 Telemetry JSON Payload Contract
-Any external script or daemon emits a single JSON document matching one of two shapes:
-
-**Single-tile payload:**
-```json
-{
-  "symbol": "sparkles",
-  "label": "5h",
-  "value": "83%",
-  "progress": 0.83,
-  "detail": "3h 20m",
-  "color": "green",
-  "updatedAt": 1765309000,
-  "staleAfterSeconds": 900
-}
-```
-
-**Multi-segment payload (e.g., provider icon + 5h window + 7d window in one cohesive tile):**
-```json
-{
-  "symbol": "sparkles",
-  "title": "Claude",
-  "updatedAt": 1765309000,
-  "staleAfterSeconds": 900,
-  "segments": [
-    { "label": "5h", "value": "83%", "progress": 0.83, "detail": "3h 20m", "color": "green" },
-    { "label": "7d", "value": "41%", "progress": 0.41, "detail": "2d 14h", "color": "yellow" }
-  ]
-}
-```
-
-All fields are optional so simple scripts can emit as little as `{ "label": "main", "symbol": "arrow.triangle.branch" }` or `{ "value": "24:10", "color": "orange" }`.
-
-### 3.3 Rendering, Staleness, & Resource Hygiene
-1. **Staleness honesty (borrowed from `touchbar-layers`):**
-   * Effective staleness threshold = payload `staleAfterSeconds` ?? option `staleAfterSeconds` (if neither set, never auto-stale).
-   * Determine freshness from `updatedAt` (Unix epoch seconds) or, in `file` mode when `updatedAt` is omitted, the file's modification timestamp.
-   * When stale: dim foreground/bar to muted gray and prefix value with `~` (e.g. `~83%`) so stale numbers never pretend to be live.
-   * When file does not exist or has never produced valid JSON: render muted `placeholder` (default `"—"`). Never fake `100%`.
-2. **Color thresholds (optional convenience):**
-   * If `color` is explicitly provided (`"#RRGGBB"` or named color via `NSColor.fromConfig`), use it.
-   * If `color` is omitted and `progress` is present (`0.0...1.0`), optionally support `autoColor: "remaining"` (`>0.6` green, `0.3–0.6` yellow, `0.1–0.3` orange, `<0.1` red) or `"used"` (inverted).
-3. **`file` mode watching:**
-   * Watch the parent directory with `DispatchSource.makeFileSystemObjectSource` (only while mounted!), debounced `150ms`, comparing raw bytes—identical atomic-save safety to `ConfigStore`.
-   * Check staleness on a lightweight 30s timer while mounted so a tile transitions cleanly to stale even if no new writes occur.
-4. **`command` mode safety:**
-   * Only runs while mounted; cancels timer and terminates any in-flight `Process` on `unmount()`.
-   * Hard timeout (default `3s`, capped at `10s`) and stdout cap (e.g., `64 KB`) so a hung or noisy script can never leak processes or stall memory.
-   * Never blocks `@MainActor`.
-5. **Visual layout:**
-   * Compact horizontal pill matching `ResolvedTheme` (`pillHeight`, `cornerRadius`, `pillBackgroundColor`, `monospacedDigitSystemFont`), with optional thin rounded mini progress bar (`ScrubBarView` or dedicated 4px OLED-friendly meter bar).
-
-### 3.4 Starter Examples (`examples/`)
-Ship 2 tiny, dependency-free example scripts under `touchbar-canvas/examples/` (marked `chmod +x`) plus a snippet showing how to wire them into `config.json`:
-1. `examples/mock-ai-usage.sh` — Writes a sample multi-segment JSON payload to `~/.cache/touchbar-canvas/ai-usage.json` to demonstrate live file-watched updates, colors, and staleness immediately.
-2. `examples/disk-free.sh` — Emits free disk space JSON for `command` mode testing.
-
-### Step 3 Verification Checklist
-- [ ] `file` mode updates in-place with zero flicker when `~/.cache/touchbar-canvas/ai-usage.json` is atomically rewritten (`mv`).
-- [ ] Missing file displays `placeholder`; malformed JSON keeps last valid readout (or placeholder) without crashing.
-- [ ] Backdating `updatedAt` past `staleAfterSeconds` dims the tile and prefixes `~`.
-- [ ] Switching away from a state with `telemetry` widgets cleanly stops file watchers, polling timers, and any in-flight subprocesses (`unmount()`).
-- [ ] `onTap` and `onLongPress` work cleanly alongside `TouchTile` press feedback.
+### 2.3 `ActionRunner.runShell` Stdio & `PATH` Hygiene
+* **File:** `app/Sources/Actions.swift` (`runShell(_:)`, lines 117–128)
+* **Problem:** Shell actions inherit TouchBar Canvas's stdout/stderr (so noisy user scripts pollute app logs) and rely solely on login shell startup for `/opt/homebrew/bin` & `/usr/local/bin` (inconsistent with `TelemetryWidget`).
+* **Spec:**
+  1. Set `process.standardOutput = FileHandle.nullDevice` and `process.standardError = FileHandle.nullDevice`.
+  2. Prepend `/opt/homebrew/bin:/usr/local/bin` to `PATH` if not already present (preserving the rest of `ProcessInfo.processInfo.environment`), while keeping `/bin/zsh -lc <command>`.
 
 ---
 
-## Suggested Execution Order for the Next Session
+## Step 3 — Extract `ScreenshotOverlayMonitor` from `StateManager.swift`
 
-1. **Step 1** first → build, test on physical Touch Bar, commit (`"Dial in daily-driver reliability and fix v1 footguns"`).
-2. **Step 2** next → confirm icon direction with the user, generate/wire all 3 surfaces, verify in Light/Dark Mode + Control Strip + Finder, commit (`"Add unified icon system across menu bar, tray, and app bundle"`).
-3. **Step 3** last → implement `TelemetryWidget` + starter examples, test both `file` and `command` modes + staleness + `unmount()`, update `README.md` / `SPEC.md`, commit (`"Add scriptable telemetry widget for live external meters"`).
+### Problem
+`app/Sources/StateManager.swift` has grown to ~509 lines, with ~200 lines dedicated to watching macOS screenshot overlays (`com.apple.screencaptureui` / `com.apple.screenshot.launcher`) via KVO on `NSWorkspace.runningApplications`, `CGWindowListCopyWindowInfo`, adaptive timers, and mouse-up/hotkey rechecks. Mixing low-level WindowServer polling into the state priority machine makes `StateManager` harder to read, reason about, and unit test.
+
+### Files
+* **New:** `app/Sources/ScreenshotOverlayMonitor.swift`
+* **Edit:** `app/Sources/StateManager.swift`
+
+### Spec
+1. Create `@MainActor final class ScreenshotOverlayMonitor` in `app/Sources/ScreenshotOverlayMonitor.swift` encapsulating:
+   * `static let bundleIds: Set<String> = ["com.apple.screencaptureui", "com.apple.screenshot.launcher"]`
+   * `private(set) var isOverlayVisible: Bool = false`
+   * `var onOverlayVisibilityChanged: ((Bool) -> Void)?`
+   * Lifecycle: `func start()`, `func teardown()`, `func reinstallMonitors()` (called by `StateManager.refreshGlobalMonitorsIfNeeded()` when Accessibility trust transitions to `true`).
+   * External trigger hooks called by `StateManager`:
+     * `func handleAppActivated(bundleId: String?)` (triggers probe if screenshot bundle ID, syncs)
+     * `func handleKeyDown(keyCode: Int, modifiers: NSEvent.ModifierFlags)` (triggers probe on `Cmd+Shift+3/4/5`, immediate rechecks on `Esc`/`Return`/`KeypadEnter` while overlay is visible)
+   * Internal ownership of: `wsObservers` for `didLaunchApplicationNotification` / `didTerminateApplicationNotification`, `runningAppsObservation` KVO, `overlayMouseUpMonitor`, `screenshotWatchTimer`, `screenshotWatchInterval`, `screenshotProbeUntil`, `runningScreenshotPIDs()`, `hasVisibleScreenshotOverlay(runningPIDs:)`, `scheduleImmediateOverlayRechecks()`.
+2. Update `StateManager` to hold `private let screenshotMonitor = ScreenshotOverlayMonitor()` (optionally injectable or inert unless `start()` is called, so unit tests instantiating `StateManager(config:)` do NOT spawn timers, KVO, or global event monitors!).
+3. Add a clean `internal func setSystemOverlayActive(_ active: Bool, notify: Bool = true)` (or internal `applySystemOverlayVisibility`) on `StateManager` wired to `screenshotMonitor.onOverlayVisibilityChanged`, plus internal test seams for simulating app focus (`handleAppFocus(bundleId:appName:isAppChange:notify:)`) and modifier flags (`handleModifierFlags(_:)` or direct peek state helper) so `scripts/test.sh` can verify the entire 5-layer priority stack deterministically without requiring Accessibility or real `NSRunningApplication` instances.
+4. Preserve exact runtime screenshot-yield behavior:
+   * Yield immediately when `Cmd+Shift+5` / `Cmd+Shift+4` / `Cmd+Shift+3` shows the screenshot overlay.
+   * Restore immediately on Esc, Return, click capture, or overlay dismissal.
+   * Keep adaptive timer intervals (`0.04s` active overlay, `0.08s` active probe, `0.40s` resident process, off when no screenshot process is running).
+
+---
+
+## Step 4 — Repository Hygiene (`.gitignore` & Untrack `build/`)
+
+### Problem
+`touchbar-canvas/build/TouchBarCanvas.app` is currently committed to git and there is no `.gitignore`, causing ~835 KB binary + code-signature churn on every commit.
+
+### Files
+* **New:** `.gitignore` (at `touchbar-canvas/.gitignore`)
+* **Git index:** untrack `build/`
+
+### Spec
+1. Create `touchbar-canvas/.gitignore` containing:
+   ```gitignore
+   # Build outputs
+   build/
+
+   # macOS & editor noise
+   .DS_Store
+   *.swp
+   *~
+   ```
+2. Untrack `build/` from git without deleting the local app bundle (or rebuild right after):
+   ```bash
+   git rm -r --cached build
+   ```
+3. Verify `git status` shows `.gitignore` added and `build/...` deleted from index only, and after running `./scripts/build.sh`, `build/TouchBarCanvas.app` remains untracked/ignored by git.
+
+---
+
+## Step 5 — Expand Unit Test Coverage (`scripts/test.sh`)
+
+### Problem
+`scripts/test.sh` currently runs 7 basic assertions and misses critical state-machine, telemetry, file-watcher, and config hot-reload paths.
+
+### File
+* `scripts/test.sh` (and minimal `internal` access / pure helpers in `StateManager.swift`, `TelemetryWidget.swift`, `ConfigStore.swift` as needed)
+
+### Spec
+Expand `scripts/test.sh` (running under `-swift-version 6` with zero warnings) to cover all of the following using isolated temp directories (cleaned up on exit):
+
+1. **Config & Validation (`ConfigStore`):**
+   * Default config decodes with 0 warnings; invalid config flags duplicate state IDs, missing `defaultState`, unknown `appRule.state`, unknown `modifierPeek.state`, unknown modifier name, unknown `stateButton` target, unknown `switchState` target, and negative/out-of-range `keyCode`.
+   * Hot-reload resilience: load valid temp `config.json` via `ConfigStore(configURL:)`; overwrite with malformed JSON and call `reload(force: true)` → verify `lastError != nil` AND `currentConfig` still holds the previous valid config; overwrite with valid JSON and reload → verify `lastError == nil` and `currentConfig` updates.
+2. **`StateManager` 5-Layer Priority Stack & Triggers:**
+   * Exact `bundleId` match, trailing-`*` prefix wildcard match (e.g., `com.jetbrains.*` matches `com.jetbrains.goland` and does not match `com.apple.Safari`), and case-insensitive `appName` match.
+   * `manualOverrideMode == .untilAppChange`: manual override clears on app switch (and does NOT clear when frontmost app is self).
+   * `manualOverrideMode == .sticky`: manual override persists across app switches until `clearManual()`.
+   * **`toggleNative()` fix verification:** starting in an app-rule `native` state (e.g., `com.apple.dt.Xcode`) with `previousCustomStateId == nil`, calling `toggleNative()` escapes to `main` (non-native), and calling `toggleNative()` again returns to `native`.
+   * Priority ordering: `systemOverlay > peek > manual > appRule > default` (activating system overlay overrides peek/manual; deactivating system overlay restores the underlying state cleanly).
+3. **`TelemetryWidget` Staleness, AutoColor & File Mode:**
+   * Payload decoding (single-tile and multi-segment).
+   * Staleness logic: fresh vs stale via `updatedAt`, fallback to `fileMtime` when `updatedAt` is omitted, payload `staleAfterSeconds` overriding option `staleAfterSeconds`, and never stale when no threshold is configured.
+   * Identical-bytes rewrite regression test: verify file-mode `TelemetryWidget` with omitted `updatedAt` clears stale state when the file's modification time is refreshed with identical JSON bytes.
+   * `autoColor` thresholds for both `"remaining"` (`>0.6` green, `0.3...0.6` yellow, `0.1..<0.3` orange, `<0.1` red) and `"used"` (inverted), plus explicit `color` overriding `autoColor`.
+4. **`FileWatcher` Integration Test:**
+   * Create a temp directory and file, start `FileWatcher(url:debounceMs: 50)`, atomically replace the file (`write` temp + `rename` / `FileManager.replaceItemAt`), spin `RunLoop.main` briefly (e.g. up to 400ms), and assert the callback fires.
+   * Call `watcher.stop()`, mutate the file again, spin briefly, and assert no further callbacks fire.
+5. **Existing Checks Retained:**
+   * Per-app native rule toggle (`withToggledNativeRule`), `NSColor.fromConfig`, `PixelShifter` configure/offset reset, and `SystemKeyPoster.postSteppedFallback` accumulator.
+
+---
+
+## Step 6 — Update Docs to Reflect Phase 3 Completion
+
+After Steps 1–5 are verified:
+1. Update `SPEC.md`:
+   * Add `ScreenshotOverlayMonitor.swift` to the directory tree & Section 7.
+   * Mark Phase 3 items complete under Section 8.
+2. Keep `README.md` accurate if any script/test/build behavior note changed (e.g., Swift 6 strict concurrency enforced).
+
+---
+
+## Execution Order & Verification Checklist
+
+Execute in order: **Step 1 → Step 2 → Step 3 → Step 4 → Step 5 → Step 6**.
+
+### Automated Verification
+- [ ] `./scripts/build.sh` compiles under `-swift-version 6` with **0 warnings and 0 errors**.
+- [ ] `./scripts/test.sh` compiles under `-swift-version 6` with **0 warnings and 0 errors** and all test groups pass.
+- [ ] `git status` confirms `build/` is ignored via `.gitignore` and no longer tracked in git.
+
+### Manual Hardware Smoke Test (Before Final Commit)
+- [ ] Launch via `./scripts/run.sh`: bar renders normally, menu bar icon & Control Strip tray icon appear.
+- [ ] Focus Xcode (or any app with a `native` rule) with no prior manual switch → tap the Control Strip tray icon → TouchBar Canvas immediately returns to `main`.
+- [ ] Trigger `Cmd+Shift+5` (screenshot overlay) → Touch Bar yields cleanly to native screenshot controls → press `Esc` → TouchBar Canvas restores immediately.
+- [ ] Run `./examples/mock-ai-usage.sh` against a configured `telemetry` tile (with `updatedAt` omitted and short `staleAfterSeconds`) → let it go stale → re-run with identical content → tile immediately refreshes out of stale state.
+- [ ] `pkill -x TouchBarCanvas` cleanly restores stock Touch Bar.
