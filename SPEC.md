@@ -216,3 +216,10 @@ With Pass 4 shipping the in-app Settings & Visual Layout Editor on top of strict
 * **Pass 5 — Power, Optimization & Hygiene:** Timer coalescing (`timer.tolerance`), `ScreenshotOverlayMonitor` resident-polling optimization, `TelemetryWidget` command byte-diffing, idle-dim wake loop fix, `PrivateTB.removeTrayItem` teardown, `BrightnessService` display caching, and moving embedded tests into `app/Tests/`.
 * **Pass 6 — External IPC & CLI (`tbc`):** Local control for state switching, live widget/telemetry pushes, status inspection, and tmux/Neovim/Raycast integration.
 * **Pass 7 — Rich Built-In Widgets & `controls` Tab Overhaul:** Now Playing, audio output / mic-mute switcher, App Dock, Pomodoro timer, and real AI quota / git status providers—replacing the redundant sliders currently on the `controls` tab.
+
+### Product Positioning & Differentiation (vs. MTMR)
+* **Note for upcoming passes:** Identify and sharpen a clear core differentiator vs. **MTMR** (*My TouchBar My Rules*), which already covers JSON-configured Touch Bar presets and AppleScript/shell widgets. Potential angles to evaluate in Passes 5–7:
+  * **Modern Swift 6 / macOS 15+ native foundation & zero-dependency build** (vs. unmaintained/legacy Objective-C/Swift 4 codebases that break on modern macOS).
+  * **First-class visual layout editor + live OLED preview** (no hand-editing raw JSON required for daily users).
+  * **Push-based live IPC (`tbc`) & file-watched telemetry** (event-driven state & meter updates for AI coding agents, tmux, Neovim, Raycast—instead of polling-heavy shell scripts).
+  * **OLED burn-in protection, zero-flash Route B state switching, and native screenshot-overlay yielding** out of the box.
