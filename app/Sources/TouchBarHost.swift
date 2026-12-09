@@ -1,0 +1,353 @@
+// Manages the persistent system-modal Touch Bar (Route B single-container host),
+// Control Strip tray item, wake/sleep lifecycle, idle OLED dimming, and widget mounting.
+
+import AppKit
+
+@MainActor
+private final class RootContainerView: NSView {
+    var onTouchHit: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit != nil {
+            onTouchHit?()
+        }
+        return hit
+    }
+}
+
+@MainActor
+final class TouchBarHost: NSObject, NSTouchBarDelegate {
+    static let trayId = "com.local.touchbarcanvas.tray"
+    private static let rootItemId = NSTouchBarItem.Identifier("com.local.touchbarcanvas.root")
+
+    private let placement: Int = 1
+    private var bar: NSTouchBar?
+    private var trayItem: NSCustomTouchBarItem?
+
+    private var config: AppConfig = .default
+    private var activeWidgets: [any TouchBarWidget] = []
+
+    private let rootContainer = RootContainerView(frame: .zero)
+    private let contentStack = NSStackView()
+    private var shiftCenterX: NSLayoutConstraint!
+    private var shiftCenterY: NSLayoutConstraint!
+    private var shiftObserverTimer: Timer?
+    private var idleDimTimer: Timer?
+    private var activityWakeMonitors: [Any] = []
+    private var isDimmed = false
+
+    let pixelShifter = PixelShifter(enabled: true, interval: 90)
+    let registry = WidgetRegistry()
+
+    private let configStore: ConfigStore
+    private let stateManager: StateManager
+    private let actions: ActionRunner
+    let volumeService = VolumeService()
+    let brightnessService = BrightnessService()
+    let kbBrightnessService = KeyboardBrightnessService()
+
+    private(set) var activeStateId: String = "main"
+
+    var activeState: StateConfig? {
+        config.state(for: activeStateId)
+    }
+
+    init(configStore: ConfigStore, stateManager: StateManager, actions: ActionRunner) {
+        self.configStore = configStore
+        self.stateManager = stateManager
+        self.actions = actions
+        super.init()
+        setupRootContainer()
+        StockWidgets.registerAll(in: registry)
+    }
+
+    func start(with initialConfig: AppConfig) {
+        self.config = initialConfig
+        self.activeStateId = stateManager.effectiveStateId
+        applyShiftConfig(initialConfig)
+        setupTrayItem()
+        observeWorkspace()
+        apply()
+    }
+
+    func applyConfig(_ newConfig: AppConfig) {
+        self.config = newConfig
+        applyShiftConfig(newConfig)
+        self.activeStateId = stateManager.effectiveStateId
+        apply()
+    }
+
+    func presentState(_ stateId: String) {
+        guard stateId != activeStateId else { return }
+        activeStateId = stateId
+        apply()
+    }
+
+    func noteUserInteraction() {
+        removeActivityWakeMonitors()
+        if isDimmed {
+            isDimmed = false
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                rootContainer.animator().alphaValue = 1.0
+            }
+        }
+        resetIdleDimTimer()
+    }
+
+    func teardown() {
+        removeActivityWakeMonitors()
+        idleDimTimer?.invalidate()
+        idleDimTimer = nil
+        shiftObserverTimer?.invalidate()
+        shiftObserverTimer = nil
+        unmountAll()
+        clearContentStack()
+        if let bar {
+            PrivateTB.dismiss(bar)
+            self.bar = nil
+        }
+        if let trayItem {
+            PrivateTB.removeTrayItem(trayItem)
+            self.trayItem = nil
+        }
+        PrivateTB.setControlStripPresence(Self.trayId, false)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    @objc func reapply() {
+        pixelShifter.setPaused(false)
+        noteUserInteraction()
+        if let bar {
+            PrivateTB.dismiss(bar)
+            self.bar = nil
+        }
+        apply()
+    }
+
+    @objc private func handleSleep() {
+        pixelShifter.setPaused(true)
+        idleDimTimer?.invalidate()
+        idleDimTimer = nil
+    }
+
+    private func setupRootContainer() {
+        rootContainer.wantsLayer = true
+        rootContainer.translatesAutoresizingMaskIntoConstraints = false
+        rootContainer.setContentHuggingPriority(.init(1), for: .horizontal)
+        rootContainer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        rootContainer.onTouchHit = { [weak self] in
+            self?.noteUserInteraction()
+        }
+
+        contentStack.orientation = .horizontal
+        contentStack.alignment = .centerY
+        contentStack.distribution = .fill
+        contentStack.spacing = 6
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        rootContainer.addSubview(contentStack)
+
+        shiftCenterX = contentStack.centerXAnchor.constraint(equalTo: rootContainer.centerXAnchor)
+        shiftCenterY = contentStack.centerYAnchor.constraint(equalTo: rootContainer.centerYAnchor)
+
+        let preferredRootWidth = rootContainer.widthAnchor.constraint(equalToConstant: 1200)
+        preferredRootWidth.priority = .init(50)
+
+        let fillStackWidth = contentStack.widthAnchor.constraint(equalTo: rootContainer.widthAnchor, constant: -6)
+        fillStackWidth.priority = .init(100)
+
+        NSLayoutConstraint.activate([
+            preferredRootWidth,
+            rootContainer.heightAnchor.constraint(equalToConstant: 30),
+            shiftCenterX,
+            shiftCenterY,
+            fillStackWidth,
+            rootContainer.widthAnchor.constraint(greaterThanOrEqualTo: contentStack.widthAnchor, constant: 6),
+            contentStack.heightAnchor.constraint(equalToConstant: 30),
+        ])
+
+        // Sync root container shift offset with PixelShifter
+        shiftObserverTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.syncPixelShiftOffset()
+            }
+        }
+    }
+
+    private func syncPixelShiftOffset() {
+        let offset = pixelShifter.isEnabled ? pixelShifter.currentOffset : .zero
+        if shiftCenterX.constant != offset.x {
+            shiftCenterX.constant = offset.x
+        }
+        if shiftCenterY.constant != offset.y {
+            shiftCenterY.constant = offset.y
+        }
+    }
+
+    private func applyShiftConfig(_ cfg: AppConfig) {
+        if let shift = cfg.pixelShift {
+            pixelShifter.isEnabled = shift.enabled
+        }
+        syncPixelShiftOffset()
+    }
+
+    private func apply() {
+        unmountAll()
+        clearContentStack()
+
+        guard let state = activeState, !state.isNative else {
+            idleDimTimer?.invalidate()
+            idleDimTimer = nil
+            if let old = bar {
+                PrivateTB.dismiss(old)
+                bar = nil
+            }
+            PrivateTB.setControlStripPresence(Self.trayId, false)
+            return
+        }
+
+        let theme = ResolvedTheme(config.resolvedTheme)
+        contentStack.spacing = theme.itemSpacing
+
+        let context = WidgetContext(
+            host: self,
+            stateManager: stateManager,
+            configStore: configStore,
+            actions: actions,
+            volume: volumeService,
+            brightness: brightnessService,
+            kbBrightness: kbBrightnessService,
+            theme: theme
+        )
+
+        for item in state.resolvedItems {
+            if item.type == "flexibleSpace" {
+                let flex = NSView(frame: .zero)
+                flex.translatesAutoresizingMaskIntoConstraints = false
+                flex.setContentHuggingPriority(.init(1), for: .horizontal)
+                flex.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+                flex.heightAnchor.constraint(equalToConstant: 1).isActive = true
+                contentStack.addArrangedSubview(flex)
+                continue
+            }
+
+            let widget = registry.makeOrFallback(for: item, context: context)
+            activeWidgets.append(widget)
+
+            let view = WidgetRegistry.wrapViewIfNeeded(for: widget, item: item, context: context)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            if let width = item.width, width > 0 {
+                view.widthAnchor.constraint(equalToConstant: CGFloat(width)).isActive = true
+            }
+            contentStack.addArrangedSubview(view)
+        }
+
+        // Present once; custom <-> custom state switches reuse the live bar with zero flash.
+        if bar == nil {
+            let newBar = NSTouchBar()
+            newBar.delegate = self
+            newBar.defaultItemIdentifiers = [Self.rootItemId]
+            bar = newBar
+
+            PrivateTB.setControlStripPresence(Self.trayId, true)
+            PrivateTB.present(newBar, placement: placement, trayId: Self.trayId)
+        }
+
+        for widget in activeWidgets {
+            widget.mount()
+        }
+
+        noteUserInteraction()
+    }
+
+    private func clearContentStack() {
+        for subview in contentStack.arrangedSubviews {
+            contentStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+    }
+
+    private func unmountAll() {
+        for widget in activeWidgets {
+            widget.unmount()
+        }
+        activeWidgets.removeAll()
+    }
+
+    private func resetIdleDimTimer() {
+        idleDimTimer?.invalidate()
+        idleDimTimer = nil
+
+        let dimConfig = config.resolvedIdleDim
+        guard dimConfig.enabled, dimConfig.timeoutSeconds > 0, bar != nil else {
+            rootContainer.alphaValue = 1.0
+            isDimmed = false
+            return
+        }
+
+        idleDimTimer = Timer.scheduledTimer(withTimeInterval: dimConfig.timeoutSeconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.bar != nil else { return }
+                self.isDimmed = true
+                self.installActivityWakeMonitors()
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.5
+                    self.rootContainer.animator().alphaValue = CGFloat(max(0.15, min(1.0, dimConfig.dimAlpha)))
+                }
+            }
+        }
+    }
+
+    private func installActivityWakeMonitors() {
+        guard activityWakeMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.noteUserInteraction()
+            }
+        }) {
+            activityWakeMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.noteUserInteraction()
+            }
+            return event
+        }) {
+            activityWakeMonitors.append(local)
+        }
+    }
+
+    private func removeActivityWakeMonitors() {
+        guard !activityWakeMonitors.isEmpty else { return }
+        for monitor in activityWakeMonitors {
+            NSEvent.removeMonitor(monitor)
+        }
+        activityWakeMonitors.removeAll()
+    }
+
+    func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
+        guard identifier == Self.rootItemId else { return nil }
+        let item = NSCustomTouchBarItem(identifier: identifier)
+        item.view = rootContainer
+        return item
+    }
+
+    private func setupTrayItem() {
+        let item = NSCustomTouchBarItem(identifier: NSTouchBarItem.Identifier(Self.trayId))
+        item.view = NSButton(title: "TB", target: self, action: #selector(reapply))
+        trayItem = item
+        PrivateTB.addTrayItem(item)
+    }
+
+    private func observeWorkspace() {
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(self, selector: #selector(reapply), name: NSWorkspace.didWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(reapply), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(reapply), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        ws.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        ws.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.willSleepNotification, object: nil)
+    }
+}
