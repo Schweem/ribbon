@@ -30,6 +30,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             }
             model.refreshSystemStatus()
             model.syncFromStore()
+            NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
@@ -41,20 +42,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             host: host,
             initialTab: tab ?? .general
         )
+        newModel.startObserving()
         self.model = newModel
 
         let rootView = SettingsRootView(model: newModel)
         let hostingController = NSHostingController(rootView: rootView)
 
         let newWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
+            contentRect: NSRect(x: 0, y: 0, width: 940, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        newWindow.minSize = NSSize(width: 780, height: 540)
+        newWindow.contentMinSize = NSSize(width: 800, height: 560)
         newWindow.title = "TouchBar Canvas Settings"
         newWindow.isReleasedWhenClosed = false
+        newWindow.hidesOnDeactivate = false
         newWindow.contentViewController = hostingController
         newWindow.delegate = self
 
@@ -64,6 +67,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         newWindow.setFrameAutosaveName("TouchBarCanvasSettings")
 
         self.window = newWindow
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         newWindow.makeKeyAndOrderFront(nil)
     }
@@ -82,9 +86,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         configStore.flushPendingSave()
+        model?.stopObserving()
         window?.contentViewController = nil
         window = nil
         model = nil
+        NSApp.setActivationPolicy(.accessory)
     }
 
     private func ensureMainMenu() {

@@ -7,6 +7,10 @@ struct SettingsRootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            SettingsTabBar(selectedTab: $model.selectedTab)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+
             if let error = model.lastError {
                 ConfigBannerView(
                     icon: "exclamationmark.octagon.fill",
@@ -14,6 +18,7 @@ struct SettingsRootView: View {
                     message: error,
                     tint: .red
                 )
+                .fixedSize(horizontal: false, vertical: true)
             } else if let warning = model.lastWarning {
                 ConfigBannerView(
                     icon: "exclamationmark.triangle.fill",
@@ -21,35 +26,93 @@ struct SettingsRootView: View {
                     message: warning,
                     tint: .orange
                 )
+                .fixedSize(horizontal: false, vertical: true)
             }
 
-            TabView(selection: $model.selectedTab) {
-                SettingsGeneralTab(model: model)
-                    .tabItem {
-                        Label(SettingsTab.general.title, systemImage: SettingsTab.general.symbol)
-                    }
-                    .tag(SettingsTab.general)
+            Group {
+                switch model.selectedTab {
+                case .general:
+                    SettingsGeneralTab(model: model)
+                case .appearance:
+                    SettingsAppearanceTab(model: model)
+                case .triggers:
+                    SettingsTriggersTab(model: model)
+                case .layout:
+                    SettingsLayoutTab(model: model)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        }
+    }
+}
 
-                SettingsAppearanceTab(model: model)
-                    .tabItem {
-                        Label(SettingsTab.appearance.title, systemImage: SettingsTab.appearance.symbol)
-                    }
-                    .tag(SettingsTab.appearance)
+private struct SettingsTabBar: View {
+    @Binding var selectedTab: SettingsTab
 
-                SettingsTriggersTab(model: model)
-                    .tabItem {
-                        Label(SettingsTab.triggers.title, systemImage: SettingsTab.triggers.symbol)
-                    }
-                    .tag(SettingsTab.triggers)
-
-                SettingsLayoutTab(model: model)
-                    .tabItem {
-                        Label(SettingsTab.layout.title, systemImage: SettingsTab.layout.symbol)
-                    }
-                    .tag(SettingsTab.layout)
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(SettingsTab.allCases) { tab in
+                SettingsTabButton(
+                    tab: tab,
+                    isSelected: selectedTab == tab
+                ) {
+                    selectedTab = tab
+                }
             }
         }
-        .frame(minWidth: 780, minHeight: 540)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+}
+
+@MainActor
+private final class TabHoverState: ObservableObject {
+    @Published var isHovered = false
+}
+
+private struct SettingsTabButton: View {
+    let tab: SettingsTab
+    let isSelected: Bool
+    let action: () -> Void
+
+    @StateObject private var hover = TabHoverState()
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: tab.symbol)
+                    .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                Text(tab.title)
+                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .fixedSize()
+            .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.8))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.14)
+                            : (hover.isHovered ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hover.isHovered != hovering {
+                hover.isHovered = hovering
+            }
+        }
     }
 }
 
