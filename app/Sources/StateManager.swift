@@ -2,6 +2,7 @@
 // TriggerEngine (frontmost app focus observer + debounced modifier-peek monitor).
 
 import AppKit
+import ApplicationServices
 
 @MainActor
 final class StateManager {
@@ -20,6 +21,7 @@ final class StateManager {
     private var globalKeyDownMonitor: Any?
     private var peekDebounceWork: DispatchWorkItem?
     private var wsObserver: NSObjectProtocol?
+    private var wasAXTrusted = AXIsProcessTrusted()
 
     private(set) var frontmostApp: (bundleId: String, name: String)?
 
@@ -167,10 +169,13 @@ final class StateManager {
         appRuleStateId = matchedState
 
         if isAppChange,
+           bundleId != Bundle.main.bundleIdentifier,
            config.resolvedOverrideMode == .untilAppChange,
-           matchedState != nil {
+           manualStateId != nil {
             manualStateId = nil
         }
+
+        refreshGlobalMonitorsIfNeeded()
     }
 
     private static func matches(rule: AppRuleConfig, bundleId: String?, appName: String?) -> Bool {
@@ -192,13 +197,25 @@ final class StateManager {
 
     // MARK: - Modifier Peek Monitor
 
-    private func installModifierMonitors() {
-        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            let flags = event.modifierFlags
-            MainActor.assumeIsolated {
-                self?.handleFlagsChanged(flags)
-            }
+    func refreshGlobalMonitorsIfNeeded() {
+        let trusted = AXIsProcessTrusted()
+        guard trusted != wasAXTrusted else { return }
+        wasAXTrusted = trusted
+        guard trusted else { return }
+
+        if let globalFlagsMonitor {
+            NSEvent.removeMonitor(globalFlagsMonitor)
+            self.globalFlagsMonitor = nil
         }
+        if let globalKeyDownMonitor {
+            NSEvent.removeMonitor(globalKeyDownMonitor)
+            self.globalKeyDownMonitor = nil
+        }
+        installGlobalMonitors()
+    }
+
+    private func installModifierMonitors() {
+        installGlobalMonitors()
 
         localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             let flags = event.modifierFlags
@@ -206,6 +223,15 @@ final class StateManager {
                 self?.handleFlagsChanged(flags)
             }
             return event
+        }
+    }
+
+    private func installGlobalMonitors() {
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            let flags = event.modifierFlags
+            MainActor.assumeIsolated {
+                self?.handleFlagsChanged(flags)
+            }
         }
 
         // Cancel pending modifier peek if a chorded key is pressed during the debounce window.
@@ -253,7 +279,7 @@ final class StateManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120), execute: work)
     }
 
-    private func clearPeek() {
+    func clearPeek() {
         peekDebounceWork?.cancel()
         peekDebounceWork = nil
         guard peekStateId != nil else { return }

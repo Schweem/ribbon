@@ -25,6 +25,10 @@ final class ActionRunner {
 
         case "keystroke":
             if let keyCode = action.keyCode {
+                guard (0...Int(UInt16.max)).contains(keyCode) else {
+                    fputs("ActionRunner: invalid keyCode \(keyCode)\n", stderr)
+                    return
+                }
                 let flags = Self.cgEventFlags(from: action.modifiers ?? [])
                 SystemKeyPoster.postKeystroke(keyCode: CGKeyCode(keyCode), flags: flags)
             }
@@ -94,7 +98,14 @@ final class ActionRunner {
         let ws = NSWorkspace.shared
         let expanded = (target as NSString).expandingTildeInPath
         if expanded.hasPrefix("/") || expanded.hasSuffix(".app") {
-            let url = URL(fileURLWithPath: expanded)
+            let fm = FileManager.default
+            var resolvedPath = expanded
+            if resolvedPath == "/System/Applications/Apps.app",
+               !fm.fileExists(atPath: resolvedPath),
+               fm.fileExists(atPath: "/System/Applications/Launchpad.app") {
+                resolvedPath = "/System/Applications/Launchpad.app"
+            }
+            let url = URL(fileURLWithPath: resolvedPath)
             ws.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
         } else if let url = ws.urlForApplication(withBundleIdentifier: target) {
             ws.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())

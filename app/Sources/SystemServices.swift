@@ -514,10 +514,11 @@ final class KeyboardBrightnessService {
         if let client = Self.client,
            let method = class_getInstanceMethod(type(of: client), Self.setSel) {
             let fn = unsafeBitCast(method_getImplementation(method), to: SetFn.self)
-            _ = fn(client, Self.setSel, clamped, 1)
-            brightness = clamped
-            notifySubscribers()
-            return
+            if fn(client, Self.setSel, clamped, 1) {
+                brightness = clamped
+                notifySubscribers()
+                return
+            }
         }
 
         // Fallback: emit NX keyboard illumination step keys

@@ -91,6 +91,7 @@ private final class VolumeWidget: TouchBarWidget {
     private let scrubBar: ScrubBarView?
     private let percentLabel: NSTextField?
     private var currentVolume: Float = 0.5
+    private var isMuted = false
     private var settleWork: DispatchWorkItem?
 
     init(item: ItemConfig, context: WidgetContext) {
@@ -143,11 +144,7 @@ private final class VolumeWidget: TouchBarWidget {
                 },
                 onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
                 onPanDelta: { delta in
-                    guard let self = weakSelf else { return }
-                    let sensitivity = Float(max(expandedW - 40, 110))
-                    let next = max(0, min(1, self.currentVolume + Float(delta) / sensitivity))
-                    self.currentVolume = next
-                    context.volume.setVolume(next)
+                    weakSelf?.applyPanDelta(delta, sensitivity: Float(max(expandedW - 40, 110)))
                 },
                 onPanActive: { active in
                     weakSelf?.setScrubActive(active)
@@ -186,11 +183,7 @@ private final class VolumeWidget: TouchBarWidget {
                 },
                 onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
                 onPanDelta: { delta in
-                    guard let self = weakSelf else { return }
-                    let sensitivity = Float(max(pillWidth, 110))
-                    let next = max(0, min(1, self.currentVolume + Float(delta) / sensitivity))
-                    self.currentVolume = next
-                    context.volume.setVolume(next)
+                    weakSelf?.applyPanDelta(delta, sensitivity: Float(max(pillWidth, 110)))
                 },
                 onPanActive: { active in
                     weakSelf?.setScrubActive(active)
@@ -263,10 +256,7 @@ private final class VolumeWidget: TouchBarWidget {
                 onPanDelta: { delta in
                     guard let self = weakSelf else { return }
                     let width = self.scrubBar?.bounds.width ?? barWidth
-                    let sensitivity = Float(max(width, 90))
-                    let next = max(0, min(1, self.currentVolume + Float(delta) / sensitivity))
-                    self.currentVolume = next
-                    context.volume.setVolume(next)
+                    self.applyPanDelta(delta, sensitivity: Float(max(width, 90)))
                 },
                 onPanActive: { active in
                     weakSelf?.setScrubActive(active)
@@ -323,8 +313,19 @@ private final class VolumeWidget: TouchBarWidget {
         }
     }
 
+    private func applyPanDelta(_ delta: CGFloat, sensitivity: Float) {
+        if isMuted {
+            guard delta > 0 else { return }
+            currentVolume = 0
+        }
+        let next = max(0, min(1, currentVolume + Float(delta) / sensitivity))
+        currentVolume = next
+        context.volume.setVolume(next)
+    }
+
     private func update(_ state: VolumeState) {
         currentVolume = state.volume
+        isMuted = state.isMuted
         let symbolName: String
         if state.isMuted || state.volume <= 0.01 {
             symbolName = "speaker.slash.fill"

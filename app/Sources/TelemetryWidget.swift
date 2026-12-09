@@ -95,13 +95,13 @@ final class TelemetryWidget: TouchBarWidget {
     private var pollTimer: Timer?
     private var stalenessTimer: Timer?
     private var activeProcess: Process?
-    private var activePipe: Pipe?
     private var commandTimeoutWork: DispatchWorkItem?
     private var commandGeneration: Int = 0
 
     // Payload state
     private var lastPayload: TelemetryPayload?
     private var lastPayloadReceivedAt: TimeInterval?
+    private var lastRenderedStale: Bool?
 
     init(item: ItemConfig, context: WidgetContext) {
         self.context = context
@@ -201,16 +201,8 @@ final class TelemetryWidget: TouchBarWidget {
 
         commandTimeoutWork?.cancel()
         commandTimeoutWork = nil
-        try? activePipe?.fileHandleForReading.close()
-        activePipe = nil
         if let proc = activeProcess, proc.isRunning {
-            let pid = proc.processIdentifier
-            proc.terminate()
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) {
-                if proc.isRunning {
-                    kill(pid, SIGKILL)
-                }
-            }
+            Self.terminateProcess(proc)
         }
         activeProcess = nil
     }
@@ -303,13 +295,11 @@ final class TelemetryWidget: TouchBarWidget {
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
         activeProcess = proc
-        activePipe = pipe
 
         do {
             try proc.run()
         } catch {
             activeProcess = nil
-            activePipe = nil
             if lastPayload == nil {
                 renderPlaceholder()
             }
@@ -319,14 +309,7 @@ final class TelemetryWidget: TouchBarWidget {
         commandTimeoutWork?.cancel()
         let timeoutWork = DispatchWorkItem { [weak proc] in
             if let proc, proc.isRunning {
-                let pid = proc.processIdentifier
-                proc.terminate()
-                try? pipe.fileHandleForReading.close()
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) {
-                    if proc.isRunning {
-                        kill(pid, SIGKILL)
-                    }
-                }
+                Self.terminateProcess(proc)
             }
         }
         commandTimeoutWork = timeoutWork
@@ -341,15 +324,9 @@ final class TelemetryWidget: TouchBarWidget {
                 if chunk.isEmpty { break }
                 collected.append(chunk)
             }
+            try? handle.close()
             if proc.isRunning {
-                let pid = proc.processIdentifier
-                proc.terminate()
-                try? handle.close()
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) {
-                    if proc.isRunning {
-                        kill(pid, SIGKILL)
-                    }
-                }
+                Self.terminateProcess(proc)
             }
             proc.waitUntilExit()
 
@@ -360,7 +337,6 @@ final class TelemetryWidget: TouchBarWidget {
                     self.commandTimeoutWork?.cancel()
                     self.commandTimeoutWork = nil
                     self.activeProcess = nil
-                    self.activePipe = nil
                     guard exitCode == 0, !collected.isEmpty else {
                         if self.lastPayload == nil {
                             self.renderPlaceholder()
@@ -375,6 +351,16 @@ final class TelemetryWidget: TouchBarWidget {
                         self.renderPlaceholder()
                     }
                 }
+            }
+        }
+    }
+
+    private nonisolated static func terminateProcess(_ proc: Process) {
+        let pid = proc.processIdentifier
+        proc.terminate()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) {
+            if proc.isRunning {
+                kill(pid, SIGKILL)
             }
         }
     }
@@ -399,7 +385,10 @@ final class TelemetryWidget: TouchBarWidget {
             }
         }
         guard let payload = lastPayload else { return }
-        renderPayload(payload)
+        let stale = isStale(payload)
+        if stale != lastRenderedStale {
+            renderPayload(payload)
+        }
     }
 
     private func isStale(_ payload: TelemetryPayload) -> Bool {
@@ -428,6 +417,7 @@ final class TelemetryWidget: TouchBarWidget {
     }
 
     private func renderPlaceholder() {
+        lastRenderedStale = nil
         clearStack()
         let label = makeTextLabel(placeholder, size: 12, weight: .medium, color: NSColor(white: 1, alpha: 0.42))
         contentStack.addArrangedSubview(label)
@@ -436,6 +426,7 @@ final class TelemetryWidget: TouchBarWidget {
     private func renderPayload(_ payload: TelemetryPayload) {
         clearStack()
         let stale = isStale(payload)
+        lastRenderedStale = stale
         let mutedColor = NSColor(white: 1, alpha: 0.42)
 
         if let symbol = payload.symbol, !symbol.isEmpty {

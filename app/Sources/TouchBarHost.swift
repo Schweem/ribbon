@@ -33,6 +33,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private var shiftCenterX: NSLayoutConstraint!
     private var shiftCenterY: NSLayoutConstraint!
     private var idleDimTimer: Timer?
+    private var wakeDebounceWork: DispatchWorkItem?
     private var activityWakeMonitors: [Any] = []
     private var isDimmed = false
     private var userPixelShiftOverride: Bool?
@@ -97,6 +98,8 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     }
 
     func teardown() {
+        wakeDebounceWork?.cancel()
+        wakeDebounceWork = nil
         removeActivityWakeMonitors()
         idleDimTimer?.invalidate()
         idleDimTimer = nil
@@ -130,11 +133,25 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     }
 
     @objc private func handleSleep() {
+        wakeDebounceWork?.cancel()
+        wakeDebounceWork = nil
+        stateManager.clearPeek()
         pixelShifter.setPaused(true)
         removeActivityWakeMonitors()
         idleDimTimer?.invalidate()
         idleDimTimer = nil
         unmountAll()
+    }
+
+    @objc private func scheduleWakeReapply() {
+        wakeDebounceWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.reapply()
+            }
+        }
+        wakeDebounceWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: work)
     }
 
     @objc private func handleTrayTap() {
@@ -362,9 +379,9 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
     private func observeWorkspace() {
         let ws = NSWorkspace.shared.notificationCenter
-        ws.addObserver(self, selector: #selector(reapply), name: NSWorkspace.didWakeNotification, object: nil)
-        ws.addObserver(self, selector: #selector(reapply), name: NSWorkspace.screensDidWakeNotification, object: nil)
-        ws.addObserver(self, selector: #selector(reapply), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        ws.addObserver(self, selector: #selector(scheduleWakeReapply), name: NSWorkspace.didWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(scheduleWakeReapply), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        ws.addObserver(self, selector: #selector(scheduleWakeReapply), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
         ws.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         ws.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.willSleepNotification, object: nil)
     }

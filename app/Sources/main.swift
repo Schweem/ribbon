@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu()
     private var signalSources: [DispatchSourceSignal] = []
+    private var didStart = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
@@ -65,15 +66,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = statusMenu
         statusItem = item
         host.start(with: configStore.currentConfig)
+        didStart = true
         updateStatusButton()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard didStart else { return }
         stateManager.teardown()
         host.teardown()
     }
 
     func menuWillOpen(_ menu: NSMenu) {
+        stateManager.refreshGlobalMonitorsIfNeeded()
         populateMenu(menu)
     }
 
