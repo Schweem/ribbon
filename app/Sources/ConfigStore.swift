@@ -7,9 +7,11 @@ final class ConfigStore {
     let configURL: URL
     private(set) var currentConfig: AppConfig
     private(set) var lastError: String?
+    private(set) var lastWarning: String?
 
     var onChange: ((AppConfig) -> Void)?
     var onErrorStateChange: ((String?) -> Void)?
+    var onWarningStateChange: ((String?) -> Void)?
 
     private var lastRawData: Data?
     private var dirFD: Int32 = -1
@@ -58,8 +60,13 @@ final class ConfigStore {
 
         do {
             let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
+            let warning = Self.validateConfig(decoded)
+            if let warning {
+                fputs("ConfigStore warning: \(warning)\n", stderr)
+            }
             currentConfig = decoded
             setError(nil)
+            setWarning(warning)
             onChange?(decoded)
         } catch let error as DecodingError {
             let summary = Self.formatDecodingError(error)
@@ -68,6 +75,25 @@ final class ConfigStore {
         } catch {
             let summary = error.localizedDescription
             fputs("ConfigStore error: \(error)\n", stderr)
+            setError(summary)
+        }
+    }
+
+    func toggleNativeAppRule(bundleId: String) {
+        guard let updated = currentConfig.withToggledNativeRule(for: bundleId) else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+        do {
+            let data = try encoder.encode(updated)
+            try data.write(to: configURL, options: .atomic)
+            lastRawData = data
+            currentConfig = updated
+            setError(nil)
+            setWarning(Self.validateConfig(updated))
+            onChange?(updated)
+        } catch {
+            let summary = "Failed to save config: \(error.localizedDescription)"
+            fputs("ConfigStore save error: \(error)\n", stderr)
             setError(summary)
         }
     }
@@ -85,6 +111,16 @@ final class ConfigStore {
         }
 
         guard !fm.fileExists(atPath: configURL.path) else { return }
+
+        if let bundledURL = Bundle.main.url(forResource: "default-config", withExtension: "json") {
+            do {
+                let data = try Data(contentsOf: bundledURL)
+                try data.write(to: configURL, options: .atomic)
+                return
+            } catch {
+                fputs("ConfigStore failed to copy bundled default config: \(error)\n", stderr)
+            }
+        }
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -144,6 +180,39 @@ final class ConfigStore {
         guard lastError != message else { return }
         lastError = message
         onErrorStateChange?(message)
+    }
+
+    private func setWarning(_ message: String?) {
+        guard lastWarning != message else { return }
+        lastWarning = message
+        onWarningStateChange?(message)
+    }
+
+    private static let validModifiers: Set<String> = [
+        "option", "alt", "control", "ctrl", "command", "cmd", "shift", "fn", "function"
+    ]
+
+    private static func validateConfig(_ config: AppConfig) -> String? {
+        var warnings: [String] = []
+        if config.states.isEmpty {
+            warnings.append("states array is empty")
+        }
+        let stateIds = Set(config.states.map(\.id))
+        if !stateIds.contains(config.defaultState) {
+            warnings.append("defaultState '\(config.defaultState)' does not exist")
+        }
+        for rule in config.triggers?.appRules ?? [] where !stateIds.contains(rule.state) {
+            warnings.append("appRule references unknown state '\(rule.state)'")
+        }
+        for peek in config.triggers?.modifierPeeks ?? [] {
+            if !stateIds.contains(peek.state) {
+                warnings.append("modifierPeek references unknown state '\(peek.state)'")
+            }
+            if !validModifiers.contains(peek.modifier.lowercased()) {
+                warnings.append("unknown modifier '\(peek.modifier)'")
+            }
+        }
+        return warnings.isEmpty ? nil : warnings.joined(separator: "; ")
     }
 
     private static func formatDecodingError(_ error: DecodingError) -> String {

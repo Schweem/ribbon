@@ -21,6 +21,8 @@ final class StateManager {
     private var peekDebounceWork: DispatchWorkItem?
     private var wsObserver: NSObjectProtocol?
 
+    private(set) var frontmostApp: (bundleId: String, name: String)?
+
     var hasManualOverride: Bool {
         manualStateId != nil
     }
@@ -76,20 +78,28 @@ final class StateManager {
 
     func selectManual(_ stateId: String) {
         guard config.state(for: stateId) != nil else { return }
-        if let current = config.state(for: effectiveStateId), !current.isNative {
+        let nonPeekId = [manualStateId, appRuleStateId, config.defaultState]
+            .compactMap { $0 }
+            .first { config.state(for: $0) != nil } ?? config.defaultState
+        let baseId = (peekStateId != nil) ? nonPeekId : effectiveStateId
+        if let current = config.state(for: baseId), !current.isNative {
             previousCustomStateId = current.id
         }
+        clearPeekStateOnly()
         manualStateId = stateId
         recomputeEffectiveState(notify: true)
     }
 
     func clearManual() {
-        guard manualStateId != nil else { return }
+        let hadPeek = peekStateId != nil || peekDebounceWork != nil
+        clearPeekStateOnly()
+        guard manualStateId != nil || hadPeek else { return }
         manualStateId = nil
         recomputeEffectiveState(notify: true)
     }
 
     func toggleNative() {
+        clearPeekStateOnly()
         if let current = config.state(for: effectiveStateId), current.isNative {
             if let prev = previousCustomStateId, config.state(for: prev) != nil, prev != current.id {
                 selectManual(prev)
@@ -99,6 +109,12 @@ final class StateManager {
         } else if let nativeState = config.states.first(where: { $0.isNative }) {
             selectManual(nativeState.id)
         }
+    }
+
+    private func clearPeekStateOnly() {
+        peekDebounceWork?.cancel()
+        peekDebounceWork = nil
+        peekStateId = nil
     }
 
     private func recomputeEffectiveState(notify: Bool) {
@@ -134,6 +150,10 @@ final class StateManager {
         let rules = config.triggers?.appRules ?? []
         let bundleId = app?.bundleIdentifier
         let appName = app?.localizedName
+
+        if let bundleId, !bundleId.isEmpty, bundleId != Bundle.main.bundleIdentifier {
+            frontmostApp = (bundleId: bundleId, name: appName ?? bundleId)
+        }
 
         var matchedState: String?
         for rule in rules {

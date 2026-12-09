@@ -22,7 +22,8 @@
   },
   "triggers": {
     "appRules": [
-      { "bundleId": "com.apple.dt.Xcode", "state": "native" }
+      { "bundleId": "com.apple.dt.Xcode", "state": "native" },
+      { "bundleId": "com.apple.screenshot.launcher", "state": "native" }
     ],
     "modifierPeeks": [
       { "modifier": "option", "state": "controls" }
@@ -65,7 +66,7 @@
         { "type": "volume", "width": 170, "options": { "style": "bar", "showPercent": true } },
         { "type": "flexibleSpace" },
         { "type": "button", "options": { "symbol": "lock.fill", "minWidth": 54 }, "onTap": { "action": "lockScreen" } },
-        { "type": "stateButton", "options": { "label": "Stock", "target": "native" } }
+        { "type": "stateButton", "options": { "label": "Stock", "target": "native" }, "onTap": { "action": "toggleNative" } }
       ]
     },
     {

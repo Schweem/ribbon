@@ -32,7 +32,6 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private let contentStack = NSStackView()
     private var shiftCenterX: NSLayoutConstraint!
     private var shiftCenterY: NSLayoutConstraint!
-    private var shiftObserverTimer: Timer?
     private var idleDimTimer: Timer?
     private var activityWakeMonitors: [Any] = []
     private var isDimmed = false
@@ -100,8 +99,6 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         removeActivityWakeMonitors()
         idleDimTimer?.invalidate()
         idleDimTimer = nil
-        shiftObserverTimer?.invalidate()
-        shiftObserverTimer = nil
         unmountAll()
         clearContentStack()
         if let bar {
@@ -128,8 +125,17 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
     @objc private func handleSleep() {
         pixelShifter.setPaused(true)
+        removeActivityWakeMonitors()
         idleDimTimer?.invalidate()
         idleDimTimer = nil
+    }
+
+    @objc private func handleTrayTap() {
+        if activeState?.isNative == true {
+            stateManager.toggleNative()
+        } else {
+            reapply()
+        }
     }
 
     private func setupRootContainer() {
@@ -168,10 +174,8 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         ])
 
         // Sync root container shift offset with PixelShifter
-        shiftObserverTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.syncPixelShiftOffset()
-            }
+        pixelShifter.onOffsetChanged = { [weak self] _ in
+            self?.syncPixelShiftOffset()
         }
     }
 
@@ -187,7 +191,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
     private func applyShiftConfig(_ cfg: AppConfig) {
         if let shift = cfg.pixelShift {
-            pixelShifter.isEnabled = shift.enabled
+            pixelShifter.configure(enabled: shift.enabled, interval: shift.intervalSeconds)
         }
         syncPixelShiftOffset()
     }
@@ -199,13 +203,19 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         guard let state = activeState, !state.isNative else {
             idleDimTimer?.invalidate()
             idleDimTimer = nil
+            removeActivityWakeMonitors()
+            isDimmed = false
+            rootContainer.alphaValue = 1.0
+            pixelShifter.setPaused(true)
             if let old = bar {
                 PrivateTB.dismiss(old)
                 bar = nil
             }
-            PrivateTB.setControlStripPresence(Self.trayId, false)
+            PrivateTB.setControlStripPresence(Self.trayId, true)
             return
         }
+
+        pixelShifter.setPaused(false)
 
         let theme = ResolvedTheme(config.resolvedTheme)
         contentStack.spacing = theme.itemSpacing
@@ -238,7 +248,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             let view = WidgetRegistry.wrapViewIfNeeded(for: widget, item: item, context: context)
             view.translatesAutoresizingMaskIntoConstraints = false
             view.setContentHuggingPriority(.required, for: .horizontal)
-            if let width = item.width, width > 0 {
+            if !widget.managesOwnWidth, let width = item.width, width > 0 {
                 view.widthAnchor.constraint(equalToConstant: CGFloat(width)).isActive = true
             }
             contentStack.addArrangedSubview(view)
@@ -337,7 +347,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
     private func setupTrayItem() {
         let item = NSCustomTouchBarItem(identifier: NSTouchBarItem.Identifier(Self.trayId))
-        item.view = NSButton(title: "TB", target: self, action: #selector(reapply))
+        item.view = NSButton(image: AppIcons.touchBarTrayIcon(), target: self, action: #selector(handleTrayTap))
         trayItem = item
         PrivateTB.addTrayItem(item)
     }

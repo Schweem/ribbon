@@ -1,49 +1,21 @@
 // Optional OLED burn-in mitigation inspired by tiny-dfr's EnablePixelShift.
-// Periodically shifts wrapped views by a few points without recreating the Touch Bar.
+// Periodically computes a subtle orbit offset without recreating the Touch Bar.
 
 import AppKit
-
-@MainActor
-final class PixelShiftContainer: NSView {
-    private let content: NSView
-    private var centerX: NSLayoutConstraint!
-    private var centerY: NSLayoutConstraint!
-
-    init(content: NSView) {
-        self.content = content
-        super.init(frame: .zero)
-        content.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(content)
-
-        centerX = content.centerXAnchor.constraint(equalTo: centerXAnchor)
-        centerY = content.centerYAnchor.constraint(equalTo: centerYAnchor)
-
-        NSLayoutConstraint.activate([
-            centerX,
-            centerY,
-            widthAnchor.constraint(greaterThanOrEqualTo: content.widthAnchor, constant: 6),
-            heightAnchor.constraint(equalToConstant: 30),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func applyOffset(_ offset: CGPoint) {
-        centerX.constant = offset.x
-        centerY.constant = offset.y
-    }
-}
 
 @MainActor
 final class PixelShifter {
     var isEnabled: Bool {
         didSet {
+            guard isEnabled != oldValue else { return }
             if !isEnabled {
                 currentOffset = .zero
-                applyToAll()
             }
+            onOffsetChanged?(currentOffset)
         }
     }
+
+    var onOffsetChanged: ((CGPoint) -> Void)?
 
     private let orbit: [CGPoint] = [
         CGPoint(x: 0, y: 0),
@@ -60,20 +32,26 @@ final class PixelShifter {
 
     private var step = 0
     private(set) var currentOffset: CGPoint = .zero
-    private var containers: [WeakContainer] = []
     private var timer: Timer?
-    private let interval: TimeInterval
+    private var interval: TimeInterval
     private var isPaused = false
-
-    private final class WeakContainer {
-        weak var view: PixelShiftContainer?
-        init(_ view: PixelShiftContainer) { self.view = view }
-    }
 
     init(enabled: Bool = true, interval: TimeInterval = 90) {
         self.isEnabled = enabled
         self.interval = max(10, interval)
         startTimer()
+    }
+
+    func configure(enabled: Bool, interval: TimeInterval) {
+        let clampedInterval = max(10, interval)
+        let intervalChanged = abs(clampedInterval - self.interval) > 0.01
+        self.interval = clampedInterval
+        if intervalChanged && !isPaused {
+            timer?.invalidate()
+            timer = nil
+            startTimer()
+        }
+        self.isEnabled = enabled
     }
 
     func setPaused(_ paused: Bool) {
@@ -96,33 +74,10 @@ final class PixelShifter {
         }
     }
 
-    func wrap(_ view: NSView) -> PixelShiftContainer {
-        let container = PixelShiftContainer(content: view)
-        container.applyOffset(currentOffset)
-        containers.append(WeakContainer(container))
-        prune()
-        return container
-    }
-
-    func resetContainers() {
-        containers.removeAll()
-    }
-
     private func advance() {
         guard isEnabled else { return }
         step = (step + 1) % orbit.count
         currentOffset = orbit[step]
-        applyToAll()
-    }
-
-    private func applyToAll() {
-        prune()
-        for entry in containers {
-            entry.view?.applyOffset(currentOffset)
-        }
-    }
-
-    private func prune() {
-        containers.removeAll { $0.view == nil }
+        onOffsetChanged?(currentOffset)
     }
 }

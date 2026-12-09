@@ -10,8 +10,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var stateManager = StateManager(config: configStore.currentConfig)
     private lazy var host = TouchBarHost(configStore: configStore, stateManager: stateManager, actions: actions)
     private var statusItem: NSStatusItem?
+    private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+                .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            if !others.isEmpty {
+                fputs("TouchBarCanvas is already running.\n", stderr)
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
+        installSignalHandlers()
+
         guard PrivateTB.available else {
             fputs("Private Touch Bar API (DFRFoundation) not available.\n", stderr)
             NSApp.terminate(nil)
@@ -32,6 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.rebuildMenu()
         }
         configStore.onErrorStateChange = { [weak self] _ in
+            self?.rebuildMenu()
+        }
+        configStore.onWarningStateChange = { [weak self] _ in
             self?.rebuildMenu()
         }
         stateManager.onEffectiveStateChanged = { [weak self] stateId in
@@ -63,19 +79,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let activeId = stateManager.effectiveStateId
         let activeName = config.state(for: activeId)?.name ?? activeId
 
-        if configStore.lastError != nil {
-            statusItem.button?.title = "TB·⚠"
-        } else {
-            statusItem.button?.title = "TB·\(activeName)"
-        }
+        let hasIssue = configStore.lastError != nil || configStore.lastWarning != nil
+        statusItem.button?.image = AppIcons.menuBarIcon(hasError: hasIssue)
+        statusItem.button?.imagePosition = .imageOnly
+        statusItem.button?.title = ""
+        statusItem.button?.toolTip = hasIssue ? "TouchBar Canvas (Config Issue)" : "TouchBar Canvas — \(activeName)"
 
         let menu = NSMenu()
         menu.delegate = self
+
+        let headerItem = NSMenuItem()
+        let headerView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 22))
+        let headerLabel = NSTextField(labelWithString: "TouchBar Canvas")
+        headerLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        headerLabel.textColor = .labelColor
+        headerLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerView.addSubview(headerLabel)
+        NSLayoutConstraint.activate([
+            headerLabel.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 14),
+            headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: headerView.trailingAnchor, constant: -14),
+            headerLabel.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+        ])
+        headerItem.view = headerView
+        menu.addItem(headerItem)
+        menu.addItem(.separator())
 
         if let error = configStore.lastError {
             let errItem = NSMenuItem(title: "Config Error: \(error)", action: nil, keyEquivalent: "")
             errItem.isEnabled = false
             menu.addItem(errItem)
+            menu.addItem(.separator())
+        } else if let warning = configStore.lastWarning {
+            let warnItem = NSMenuItem(title: "Config Warning: \(warning)", action: nil, keyEquivalent: "")
+            warnItem.isEnabled = false
+            menu.addItem(warnItem)
             menu.addItem(.separator())
         }
 
@@ -93,6 +130,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let autoItem = NSMenuItem(title: "Auto (Clear Override)", action: #selector(clearManualOverride), keyEquivalent: "")
             autoItem.target = self
             menu.addItem(autoItem)
+        }
+
+        if let app = stateManager.frontmostApp,
+           config.states.contains(where: { $0.isNative }) {
+            menu.addItem(.separator())
+            let isNativeRule = config.hasExactNativeRule(for: app.bundleId)
+            let nativeAppItem = NSMenuItem(
+                title: "Use Native Touch Bar for \(app.name)",
+                action: #selector(toggleNativeForFrontmostApp(_:)),
+                keyEquivalent: ""
+            )
+            nativeAppItem.representedObject = app.bundleId
+            nativeAppItem.target = self
+            nativeAppItem.state = isNativeRule ? .on : .off
+            menu.addItem(nativeAppItem)
         }
 
         menu.addItem(.separator())
@@ -137,6 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stateManager.clearManual()
     }
 
+    @objc private func toggleNativeForFrontmostApp(_ sender: NSMenuItem) {
+        guard let bundleId = sender.representedObject as? String else { return }
+        configStore.toggleNativeAppRule(bundleId: bundleId)
+        stateManager.clearManual()
+    }
+
     @objc private func openConfig() {
         NSWorkspace.shared.open(configStore.configURL)
     }
@@ -160,6 +218,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stateManager.teardown()
         host.teardown()
         NSApp.terminate(nil)
+    }
+
+    private func installSignalHandlers() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                MainActor.assumeIsolated {
+                    NSApp.terminate(nil)
+                }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
     }
 }
 

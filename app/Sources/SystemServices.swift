@@ -71,6 +71,7 @@ final class VolumeService {
     private var defaultDeviceListener: AudioObjectPropertyListenerBlock?
     private var devicePropertyListener: AudioObjectPropertyListenerBlock?
     private var isListening = false
+    private var fallbackDeltaAccumulator: Float = 0
 
     func addSubscriber(_ id: UUID, handler: @escaping (VolumeState) -> Void) {
         let wasEmpty = subscribers.isEmpty
@@ -117,19 +118,46 @@ final class VolumeService {
             )
             if status == noErr {
                 state.volume = clamped
+                if clamped > 0.01 && state.isMuted {
+                    var muteAddr = AudioObjectPropertyAddress(
+                        mSelector: kAudioDevicePropertyMute,
+                        mScope: kAudioDevicePropertyScopeOutput,
+                        mElement: kAudioObjectPropertyElementMain
+                    )
+                    var muteSettable: DarwinBoolean = false
+                    if AudioObjectHasProperty(activeDeviceID, &muteAddr),
+                       AudioObjectIsPropertySettable(activeDeviceID, &muteAddr, &muteSettable) == noErr,
+                       muteSettable.boolValue {
+                        var unmuted: UInt32 = 0
+                        if AudioObjectSetPropertyData(
+                            activeDeviceID,
+                            &muteAddr,
+                            0,
+                            nil,
+                            UInt32(MemoryLayout<UInt32>.size),
+                            &unmuted
+                        ) == noErr {
+                            state.isMuted = false
+                        }
+                    }
+                }
                 notifySubscribers()
                 return
             }
         }
 
         // Fallback for devices without virtual main volume (e.g. certain USB DACs)
-        if clamped > state.volume + 0.02 {
+        let step: Float = 0.0625
+        fallbackDeltaAccumulator += (clamped - state.volume)
+        while fallbackDeltaAccumulator >= step {
             SystemKeyPoster.postMediaKey(SystemKeyPoster.nxSoundUp)
-            state.volume = clamped
-        } else if clamped < state.volume - 0.02 {
-            SystemKeyPoster.postMediaKey(SystemKeyPoster.nxSoundDown)
-            state.volume = clamped
+            fallbackDeltaAccumulator -= step
         }
+        while fallbackDeltaAccumulator <= -step {
+            SystemKeyPoster.postMediaKey(SystemKeyPoster.nxSoundDown)
+            fallbackDeltaAccumulator += step
+        }
+        state.volume = clamped
         notifySubscribers()
     }
 
@@ -359,10 +387,21 @@ final class BrightnessService {
         }
     }
 
+    private static func targetDisplayID() -> CGDirectDisplayID {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else {
+            return CGMainDisplayID()
+        }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &displays, &count) == .success else {
+            return CGMainDisplayID()
+        }
+        return displays.prefix(Int(count)).first(where: { CGDisplayIsBuiltin($0) != 0 }) ?? CGMainDisplayID()
+    }
+
     func setBrightness(_ value: Float) {
         let clamped = max(0, min(1, value))
-        if let setFn = Self.setFn {
-            _ = setFn(CGMainDisplayID(), clamped)
+        if let setFn = Self.setFn, setFn(Self.targetDisplayID(), clamped) == 0 {
             brightness = clamped
             notifySubscribers()
             return
@@ -382,7 +421,7 @@ final class BrightnessService {
     func refresh() {
         guard let getFn = Self.getFn else { return }
         var current: Float = brightness
-        if getFn(CGMainDisplayID(), &current) == 0 {
+        if getFn(Self.targetDisplayID(), &current) == 0 {
             let clamped = max(0, min(1, current))
             if abs(clamped - brightness) > 0.005 {
                 brightness = clamped
@@ -482,7 +521,9 @@ final class KeyboardBrightnessService {
             return
         }
         let fn = unsafeBitCast(method_getImplementation(method), to: GetFn.self)
-        let current = max(0, min(1, fn(client, Self.getSel, 1)))
+        let raw = fn(client, Self.getSel, 1)
+        guard raw >= 0 else { return }
+        let current = max(0, min(1, raw))
         if abs(current - brightness) > 0.005 {
             brightness = current
             notifySubscribers()

@@ -76,6 +76,7 @@ private final class EscWidget: TouchBarWidget {
 private final class VolumeWidget: TouchBarWidget {
     let view: NSView
     let handlesConfigGestures = true
+    let managesOwnWidth: Bool
 
     private let context: WidgetContext
     private let subscriberId = UUID()
@@ -97,6 +98,7 @@ private final class VolumeWidget: TouchBarWidget {
         self.iconSize = CGFloat(item.optionDouble("iconSize") ?? Double(theme.iconSize))
 
         let style = item.optionString("style") ?? ((item.optionBool("showBar") == true) ? "bar" : "expand")
+        self.managesOwnWidth = (style == "expand" || style == "pill")
         let accent = NSColor.fromConfig(item.color) ?? .systemTeal
         let bg = NSColor.fromConfig(item.background) ?? theme.pillBackgroundColor
 
@@ -258,7 +260,8 @@ private final class VolumeWidget: TouchBarWidget {
                 onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
                 onPanDelta: { delta in
                     guard let self = weakSelf else { return }
-                    let sensitivity = Float(barWidth > 0 ? max(barWidth, 90) : 110)
+                    let width = self.scrubBar?.bounds.width ?? barWidth
+                    let sensitivity = Float(max(width, 90))
                     let next = max(0, min(1, self.currentVolume + Float(delta) / sensitivity))
                     self.currentVolume = next
                     context.volume.setVolume(next)
@@ -357,6 +360,7 @@ private final class VolumeWidget: TouchBarWidget {
 private final class BrightnessWidget: TouchBarWidget {
     let view: NSView
     let handlesConfigGestures = true
+    let managesOwnWidth: Bool
 
     private let subscriberId = UUID()
     private let foregroundColor: NSColor
@@ -393,6 +397,7 @@ private final class BrightnessWidget: TouchBarWidget {
         self.unsubscribe = unsubscribe
 
         let style = item.optionString("style") ?? ((item.optionBool("showBar") == true) ? "bar" : "expand")
+        self.managesOwnWidth = (style == "expand" || style == "pill")
         let accent = NSColor.fromConfig(item.color) ?? defaultAccent
         let bg = NSColor.fromConfig(item.background) ?? theme.pillBackgroundColor
 
@@ -554,7 +559,8 @@ private final class BrightnessWidget: TouchBarWidget {
                 onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
                 onPanDelta: { delta in
                     guard let self = weakSelf else { return }
-                    let sensitivity = Float(barWidth > 0 ? max(barWidth, 90) : 110)
+                    let width = self.scrubBar?.bounds.width ?? barWidth
+                    let sensitivity = Float(max(width, 90))
                     let next = max(0, min(1, self.currentBrightness + Float(delta) / sensitivity))
                     self.currentBrightness = next
                     setValue(next)
@@ -751,17 +757,15 @@ private final class MediaWidget: TouchBarWidget {
                     if swipeAcc >= 24 {
                         didTrigger = true
                         SystemKeyPoster.postMediaKey(SystemKeyPoster.nxNext)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            swipeAcc = 0
-                            didTrigger = false
-                        }
                     } else if swipeAcc <= -24 {
                         didTrigger = true
                         SystemKeyPoster.postMediaKey(SystemKeyPoster.nxPrev)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            swipeAcc = 0
-                            didTrigger = false
-                        }
+                    }
+                },
+                onPanActive: { active in
+                    if !active {
+                        swipeAcc = 0
+                        didTrigger = false
                     }
                 }
             )
@@ -814,6 +818,7 @@ private final class ClockWidget: TouchBarWidget {
 @MainActor
 private final class BatteryWidget: TouchBarWidget {
     let view: NSView
+    let handlesConfigGestures = true
     private let pill: PillLabel
     private let onlyOnBattery: Bool
     private let hideWhenFull: Bool
@@ -839,7 +844,16 @@ private final class BatteryWidget: TouchBarWidget {
             height: theme.pillHeight,
             cornerRadius: theme.cornerRadius
         )
-        self.view = pill
+        if item.onTap != nil || item.onLongPress != nil {
+            self.view = TouchTile(
+                content: pill,
+                onInteraction: { [weak host = context.host] in host?.noteUserInteraction() },
+                onTap: item.onTap.map { action in { context.actions.run(action) } },
+                onLongPress: item.onLongPress.map { action in { context.actions.run(action) } }
+            )
+        } else {
+            self.view = pill
+        }
         update()
     }
 
@@ -859,20 +873,20 @@ private final class BatteryWidget: TouchBarWidget {
 
     private func update() {
         guard let state = BatteryService.current() else {
-            pill.isHidden = true
+            view.isHidden = true
             return
         }
 
         if onlyOnBattery && state.isPluggedIn {
-            pill.isHidden = true
+            view.isHidden = true
             return
         }
         if hideWhenFull && state.isPluggedIn && state.percentage >= 99 {
-            pill.isHidden = true
+            view.isHidden = true
             return
         }
 
-        pill.isHidden = false
+        view.isHidden = false
         pill.setTitle("\(state.percentage)%")
 
         let symbol: String
@@ -966,8 +980,14 @@ private final class StateButtonWidget: TouchBarWidget {
             content: pill,
             onInteraction: { [weak host = context.host] in host?.noteUserInteraction() },
             onTap: {
-                if !target.isEmpty {
-                    context.stateManager.selectManual(target)
+                if let tap = item.onTap {
+                    context.actions.run(tap)
+                } else if !target.isEmpty {
+                    if context.configStore.currentConfig.state(for: target)?.isNative == true {
+                        context.stateManager.toggleNative()
+                    } else {
+                        context.stateManager.selectManual(target)
+                    }
                 }
             },
             onLongPress: item.onLongPress.map { action in { context.actions.run(action) } }
@@ -1002,6 +1022,7 @@ private final class LabelWidget: TouchBarWidget {
 @MainActor
 private final class SpacerWidget: TouchBarWidget {
     let view: NSView
+    let managesOwnWidth = true
 
     init(item: ItemConfig) {
         let width = CGFloat(item.width ?? item.optionDouble("width") ?? 12)

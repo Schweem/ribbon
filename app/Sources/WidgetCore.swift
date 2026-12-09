@@ -8,6 +8,8 @@ protocol TouchBarWidget: AnyObject {
     var view: NSView { get }
     /// Whether this widget directly handles item.onTap / item.onLongPress internally.
     var handlesConfigGestures: Bool { get }
+    /// Whether this widget manages its own width constraints (skips TouchBarHost's item.width constraint).
+    var managesOwnWidth: Bool { get }
     /// Called after the Touch Bar is presented. Start timers/listeners here.
     func mount()
     /// Called before the Touch Bar is dismissed or rebuilt. Stop all timers/listeners here.
@@ -16,6 +18,7 @@ protocol TouchBarWidget: AnyObject {
 
 extension TouchBarWidget {
     var handlesConfigGestures: Bool { false }
+    var managesOwnWidth: Bool { false }
     func mount() {}
     func unmount() {}
 }
@@ -115,13 +118,18 @@ final class StaticWidget: TouchBarWidget {
 
 /// Wraps any NSView with direct Touch Bar tap, long-press, and horizontal swipe/pan handling.
 @MainActor
-final class TouchTile: NSView {
+final class TouchTile: NSView, NSGestureRecognizerDelegate {
     private let onInteraction: (() -> Void)?
     private let onTap: (() -> Void)?
     private let onLongPress: (() -> Void)?
     private let onPanDelta: ((CGFloat) -> Void)?
     private let onPanActive: ((Bool) -> Void)?
     private var lastPanX: CGFloat = 0
+
+    private let highlightOverlay = NSView()
+    private var clickRecognizer: NSClickGestureRecognizer?
+    private var longPressRecognizer: NSPressGestureRecognizer?
+    private var panRecognizer: NSPanGestureRecognizer?
 
     init(
         content: NSView,
@@ -139,36 +147,95 @@ final class TouchTile: NSView {
         self.onPanActive = onPanActive
         super.init(frame: .zero)
 
+        allowedTouchTypes = .direct
+
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
+
+        highlightOverlay.wantsLayer = true
+        highlightOverlay.layer?.backgroundColor = NSColor.white.cgColor
+        highlightOverlay.layer?.cornerRadius = content.layer?.cornerRadius ?? 6
+        highlightOverlay.alphaValue = 0
+        highlightOverlay.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(highlightOverlay)
+
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padding),
             content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -padding),
             content.centerYAnchor.constraint(equalTo: centerYAnchor),
+            highlightOverlay.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            highlightOverlay.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            highlightOverlay.topAnchor.constraint(equalTo: content.topAnchor),
+            highlightOverlay.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             heightAnchor.constraint(equalToConstant: 30),
         ])
 
         if onTap != nil {
             let g = NSClickGestureRecognizer(target: self, action: #selector(handleTap))
             g.allowedTouchTypes = .direct
+            g.delegate = self
             addGestureRecognizer(g)
+            clickRecognizer = g
         }
         if onLongPress != nil {
             let g = NSPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
             g.allowedTouchTypes = .direct
             g.minimumPressDuration = 0.5
+            g.delegate = self
             addGestureRecognizer(g)
+            longPressRecognizer = g
         }
         if onPanDelta != nil {
             let g = NSPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             g.allowedTouchTypes = .direct
+            g.delegate = self
             addGestureRecognizer(g)
+            panRecognizer = g
         }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func gestureRecognizer(
+        _ gestureRecognizer: NSGestureRecognizer,
+        shouldRequireFailureOf otherGestureRecognizer: NSGestureRecognizer
+    ) -> Bool {
+        if gestureRecognizer === clickRecognizer &&
+            (otherGestureRecognizer === panRecognizer || otherGestureRecognizer === longPressRecognizer) {
+            return true
+        }
+        return false
+    }
+
+    override func touchesBegan(with event: NSEvent) {
+        super.touchesBegan(with: event)
+        setHighlighted(true)
+    }
+
+    override func touchesEnded(with event: NSEvent) {
+        super.touchesEnded(with: event)
+        setHighlighted(false)
+    }
+
+    override func touchesCancelled(with event: NSEvent) {
+        super.touchesCancelled(with: event)
+        setHighlighted(false)
+    }
+
+    private func setHighlighted(_ highlighted: Bool) {
+        let targetAlpha: CGFloat = highlighted ? 0.12 : 0
+        if highlighted {
+            highlightOverlay.alphaValue = targetAlpha
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                highlightOverlay.animator().alphaValue = 0
+            }
+        }
+    }
+
     @objc private func handleTap() {
+        setHighlighted(false)
         onInteraction?()
         onTap?()
     }
@@ -177,6 +244,8 @@ final class TouchTile: NSView {
         if g.state == .began {
             onInteraction?()
             onLongPress?()
+        } else if g.state == .ended || g.state == .cancelled || g.state == .failed {
+            setHighlighted(false)
         }
     }
 
@@ -194,6 +263,7 @@ final class TouchTile: NSView {
             onPanDelta?(delta)
         case .ended, .cancelled, .failed:
             lastPanX = 0
+            setHighlighted(false)
             onPanActive?(false)
         default:
             lastPanX = 0
@@ -234,28 +304,6 @@ final class PillLabel: NSView {
         label.font = .monospacedDigitSystemFont(ofSize: fontSize, weight: .medium)
         label.textColor = color
         label.lineBreakMode = .byTruncatingTail
-
-        if title.isEmpty, let symbol, !symbol.isEmpty {
-            iconView.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(iconView)
-            setSymbol(symbol)
-
-            let targetW = minWidth ?? 46
-            let prefW = widthAnchor.constraint(equalToConstant: targetW)
-            prefW.priority = .init(800)
-
-            var constraints = [
-                iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
-                iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-                prefW,
-                heightAnchor.constraint(equalToConstant: height),
-            ]
-            if let minWidth, minWidth > 0 {
-                constraints.append(widthAnchor.constraint(greaterThanOrEqualToConstant: minWidth))
-            }
-            NSLayoutConstraint.activate(constraints)
-            return
-        }
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -361,6 +409,7 @@ final class ScrubPillView: NSView {
     private let fillStyle: FillStyle
     private let iconSize: CGFloat
     private let pillWidth: CGFloat
+    private let pillHeight: CGFloat
 
     private let stack = NSStackView()
     private let iconView = NSImageView()
@@ -377,6 +426,7 @@ final class ScrubPillView: NSView {
         fillStyle: FillStyle = .fill
     ) {
         self.pillWidth = width
+        self.pillHeight = height
         self.cornerRadius = cornerRadius
         self.iconSize = iconSize
         self.baseBackground = backgroundColor
@@ -418,7 +468,7 @@ final class ScrubPillView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: pillWidth, height: 28)
+        NSSize(width: pillWidth, height: pillHeight)
     }
 
     func setSymbol(_ symbol: String, tint: NSColor) {

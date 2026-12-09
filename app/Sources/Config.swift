@@ -236,6 +236,39 @@ struct AppConfig: Codable, Equatable, Sendable {
         states.first { $0.id == id }
     }
 
+    func hasExactNativeRule(for bundleId: String) -> Bool {
+        guard let rules = triggers?.appRules else { return false }
+        return rules.contains { rule in
+            rule.bundleId == bundleId && state(for: rule.state)?.isNative == true
+        }
+    }
+
+    func withToggledNativeRule(for bundleId: String) -> AppConfig? {
+        guard let nativeState = states.first(where: { $0.isNative }) else { return nil }
+        var rules = triggers?.appRules ?? []
+        if hasExactNativeRule(for: bundleId) {
+            rules.removeAll { rule in
+                rule.bundleId == bundleId && state(for: rule.state)?.isNative == true
+            }
+        } else {
+            rules.insert(AppRuleConfig(bundleId: bundleId, appName: nil, state: nativeState.id), at: 0)
+        }
+        let updatedTriggers = TriggersConfig(
+            appRules: rules,
+            modifierPeeks: triggers?.modifierPeeks
+        )
+        return AppConfig(
+            version: version,
+            defaultState: defaultState,
+            manualOverrideMode: manualOverrideMode,
+            pixelShift: pixelShift,
+            idleDim: idleDim,
+            theme: theme,
+            triggers: updatedTriggers,
+            states: states
+        )
+    }
+
     static let `default` = AppConfig(
         version: 1,
         defaultState: "main",
@@ -245,7 +278,8 @@ struct AppConfig: Codable, Equatable, Sendable {
         theme: .default,
         triggers: TriggersConfig(
             appRules: [
-                AppRuleConfig(bundleId: "com.apple.dt.Xcode", appName: nil, state: "native")
+                AppRuleConfig(bundleId: "com.apple.dt.Xcode", appName: nil, state: "native"),
+                AppRuleConfig(bundleId: "com.apple.screenshot.launcher", appName: nil, state: "native"),
             ],
             modifierPeeks: [
                 ModifierPeekConfig(modifier: "option", state: "controls")
@@ -301,10 +335,14 @@ struct AppConfig: Codable, Equatable, Sendable {
                         options: ["symbol": .string("lock.fill"), "minWidth": .number(54)],
                         onTap: ActionConfig(action: "lockScreen")
                     ),
-                    ItemConfig(type: "stateButton", options: [
-                        "label": .string("Stock"),
-                        "target": .string("native")
-                    ]),
+                    ItemConfig(
+                        type: "stateButton",
+                        options: [
+                            "label": .string("Stock"),
+                            "target": .string("native")
+                        ],
+                        onTap: ActionConfig(action: "toggleNative")
+                    ),
                 ]
             ),
             StateConfig(

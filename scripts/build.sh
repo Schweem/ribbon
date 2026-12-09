@@ -6,10 +6,24 @@ APP="$ROOT/build/TouchBarCanvas.app"
 ARCH="$(uname -m)"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/app/Info.plist" "$APP/Contents/Info.plist"
+cp "$ROOT/config/default-config.json" "$APP/Contents/Resources/default-config.json"
+if [ -d "$ROOT/app/Resources" ]; then
+  cp -R "$ROOT/app/Resources/." "$APP/Contents/Resources/"
+fi
 
 swiftc -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" "$ROOT"/app/Sources/*.swift -o "$APP/Contents/MacOS/TouchBarCanvas"
-codesign --force --sign - "$APP" >/dev/null
+
+SIGN_ID="${TBC_SIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+  if security find-identity -v -p codesigning 2>/dev/null | grep -q '"TouchBar Canvas Dev"'; then
+    SIGN_ID="TouchBar Canvas Dev"
+  else
+    SIGN_ID="-"
+  fi
+fi
+
+codesign --force --sign "$SIGN_ID" "$APP" >/dev/null
 
 echo "Built: $APP"
