@@ -66,6 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusMenu.delegate = self
         item.menu = statusMenu
         statusItem = item
+        host.kbBrightnessService.onBlockedAttemptChanged = { [weak self] _ in
+            self?.updateStatusButton()
+        }
         host.start(with: configStore.currentConfig)
         didStart = true
         updateStatusButton()
@@ -95,11 +98,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let activeId = stateManager.effectiveStateId
         let activeName = config.state(for: activeId)?.name ?? activeId
 
-        let hasIssue = configStore.lastError != nil || configStore.lastWarning != nil
+        let hasIssue = configStore.lastError != nil || configStore.lastWarning != nil || host.kbBrightnessService.hasBlockedAttempt
         statusItem.button?.image = AppIcons.menuBarIcon(hasError: hasIssue)
         statusItem.button?.imagePosition = .imageOnly
         statusItem.button?.title = ""
-        statusItem.button?.toolTip = hasIssue ? "TouchBar Canvas (Config Issue)" : "TouchBar Canvas — \(activeName)"
+        if configStore.lastError != nil || configStore.lastWarning != nil {
+            statusItem.button?.toolTip = "TouchBar Canvas (Config Issue)"
+        } else if host.kbBrightnessService.hasBlockedAttempt {
+            statusItem.button?.toolTip = "TouchBar Canvas — Keyboard Backlight Blocked by Ambient Light"
+        } else {
+            statusItem.button?.toolTip = "TouchBar Canvas — \(activeName)"
+        }
     }
 
     private func populateMenu(_ menu: NSMenu) {
@@ -190,6 +199,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(axItem)
         }
 
+        if host.kbBrightnessService.hasBlockedAttempt || host.kbBrightnessService.isBlockedByAmbientLight {
+            menu.addItem(.separator())
+            let infoItem = NSMenuItem(title: "Keyboard Backlight Blocked (Bright Ambient Light)", action: nil, keyEquivalent: "")
+            infoItem.isEnabled = false
+            menu.addItem(infoItem)
+            let kbItem = NSMenuItem(title: "Open Keyboard Settings…", action: #selector(openKeyboardSettings), keyEquivalent: "")
+            kbItem.target = self
+            menu.addItem(kbItem)
+        }
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "Quit (Restore Stock Touch Bar)", action: #selector(quitApp), keyEquivalent: "q")
@@ -226,6 +245,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func openKeyboardSettings() {
+        host.kbBrightnessService.clearBlockedAttempt()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
             NSWorkspace.shared.open(url)
         }
     }

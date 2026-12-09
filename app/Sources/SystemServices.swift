@@ -493,19 +493,22 @@ final class KeyboardBrightnessService: PolledLevelService {
         RTLD_LAZY
     )
 
-    private static let client: NSObject? = {
-        _ = coreBrightness
-        guard let cls = NSClassFromString("KeyboardBrightnessClient") as? NSObject.Type else {
-            return nil
-        }
-        return cls.init()
-    }()
+    private var client: NSObject?
+    private var cachedKeyboardID: UInt64?
 
     private typealias GetFn = @convention(c) (AnyObject, Selector, UInt64) -> Float
     private typealias SetFn = @convention(c) (AnyObject, Selector, Float, UInt64) -> Bool
+    private typealias BoolFn = @convention(c) (AnyObject, Selector, UInt64) -> Bool
 
     private static let getSel = NSSelectorFromString("brightnessForKeyboard:")
     private static let setSel = NSSelectorFromString("setBrightness:forKeyboard:")
+    private static let idsSel = NSSelectorFromString("copyKeyboardBacklightIDs")
+    private static let autoSel = NSSelectorFromString("isAutoBrightnessEnabledForKeyboard:")
+    private static let saturatedSel = NSSelectorFromString("isBacklightSaturatedOnKeyboard:")
+
+    private(set) var isBlockedByAmbientLight = false
+    private(set) var hasBlockedAttempt = false
+    var onBlockedAttemptChanged: ((Bool) -> Void)?
 
     var brightness: Float { level }
     override var fallbackUpKey: Int32 { SystemKeyPoster.nxKbBrightnessUp }
@@ -515,22 +518,113 @@ final class KeyboardBrightnessService: PolledLevelService {
         setLevel(value)
     }
 
+    func clearBlockedAttempt() {
+        guard hasBlockedAttempt else { return }
+        hasBlockedAttempt = false
+        onBlockedAttemptChanged?(false)
+    }
+
+    override func setLevel(_ value: Float) {
+        let clamped = max(0, min(1, value))
+        let ambientBlocked = checkAmbientBlocked()
+        if ambientBlocked && clamped > 0.01 {
+            _ = writeHardwareLevel(clamped)
+            let actual = readOnce(resetClient: false) ?? 0
+            if actual <= 0.005 {
+                if !hasBlockedAttempt {
+                    hasBlockedAttempt = true
+                    onBlockedAttemptChanged?(true)
+                }
+                return
+            }
+        }
+        clearBlockedAttempt()
+        super.setLevel(clamped)
+    }
+
+    private func ensureClient(reset: Bool = false) -> NSObject? {
+        if reset {
+            client = nil
+            cachedKeyboardID = nil
+        }
+        if let client {
+            return client
+        }
+        _ = Self.coreBrightness
+        guard let cls = NSClassFromString("KeyboardBrightnessClient") as? NSObject.Type else {
+            return nil
+        }
+        let instance = cls.init()
+        client = instance
+        return instance
+    }
+
+    private func targetKeyboardID(for client: NSObject) -> UInt64 {
+        if let cachedKeyboardID {
+            return cachedKeyboardID
+        }
+        if client.responds(to: Self.idsSel),
+           let ids = client.perform(Self.idsSel)?.takeRetainedValue() as? [NSNumber],
+           let first = ids.first {
+            let id = first.uint64Value
+            cachedKeyboardID = id
+            return id
+        }
+        return 1
+    }
+
+    private func readBool(_ sel: Selector, client: NSObject, id: UInt64) -> Bool {
+        guard let method = class_getInstanceMethod(type(of: client), sel) else {
+            return false
+        }
+        let fn = unsafeBitCast(method_getImplementation(method), to: BoolFn.self)
+        return fn(client, sel, id)
+    }
+
+    private func checkAmbientBlocked() -> Bool {
+        guard let client = ensureClient() else { return false }
+        let id = targetKeyboardID(for: client)
+        let blocked = readBool(Self.autoSel, client: client, id: id)
+            && readBool(Self.saturatedSel, client: client, id: id)
+        isBlockedByAmbientLight = blocked
+        if !blocked, hasBlockedAttempt {
+            hasBlockedAttempt = false
+            onBlockedAttemptChanged?(false)
+        }
+        return blocked
+    }
+
     override func readHardwareLevel() -> Float? {
-        guard let client = Self.client,
+        _ = checkAmbientBlocked()
+        if let val = readOnce(resetClient: false), val >= 0 {
+            return val
+        }
+        return readOnce(resetClient: true)
+    }
+
+    override func writeHardwareLevel(_ value: Float) -> Bool {
+        if writeOnce(value, resetClient: false) {
+            return true
+        }
+        return writeOnce(value, resetClient: true)
+    }
+
+    private func readOnce(resetClient: Bool) -> Float? {
+        guard let client = ensureClient(reset: resetClient),
               let method = class_getInstanceMethod(type(of: client), Self.getSel) else {
             return nil
         }
         let fn = unsafeBitCast(method_getImplementation(method), to: GetFn.self)
-        return fn(client, Self.getSel, 1)
+        return fn(client, Self.getSel, targetKeyboardID(for: client))
     }
 
-    override func writeHardwareLevel(_ value: Float) -> Bool {
-        guard let client = Self.client,
+    private func writeOnce(_ value: Float, resetClient: Bool) -> Bool {
+        guard let client = ensureClient(reset: resetClient),
               let method = class_getInstanceMethod(type(of: client), Self.setSel) else {
             return false
         }
         let fn = unsafeBitCast(method_getImplementation(method), to: SetFn.self)
-        return fn(client, Self.setSel, value, 1)
+        return fn(client, Self.setSel, value, targetKeyboardID(for: client))
     }
 }
 
