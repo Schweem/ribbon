@@ -1,0 +1,7 @@
+# Build outputs
+build/
+
+# macOS & editor noise
+.DS_Store
+*.swp
+*~
