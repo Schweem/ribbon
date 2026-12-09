@@ -37,6 +37,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private var activityWakeMonitors: [Any] = []
     private var isDimmed = false
     private var userPixelShiftOverride: Bool?
+    private var lastConfigPixelShiftEnabled: Bool?
     private weak var expandedOwner: AnyObject?
     private var collapseExpandedOwner: (() -> Void)?
 
@@ -220,8 +221,14 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
     private func applyShiftConfig(_ cfg: AppConfig) {
         if let shift = cfg.pixelShift {
+            if let prev = lastConfigPixelShiftEnabled, prev != shift.enabled {
+                userPixelShiftOverride = nil
+            }
+            lastConfigPixelShiftEnabled = shift.enabled
             let effectiveEnabled = userPixelShiftOverride ?? shift.enabled
             pixelShifter.configure(enabled: effectiveEnabled, interval: shift.intervalSeconds)
+        } else {
+            lastConfigPixelShiftEnabled = nil
         }
         syncPixelShiftOffset()
     }

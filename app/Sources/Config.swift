@@ -73,14 +73,14 @@ enum JSONValue: Codable, Equatable, Sendable {
 }
 
 struct ActionConfig: Codable, Equatable, Sendable {
-    let action: String
-    let state: String?
-    let keyCode: Int?
-    let modifiers: [String]?
-    let key: String?
-    let app: String?
-    let url: String?
-    let command: String?
+    var action: String
+    var state: String?
+    var keyCode: Int?
+    var modifiers: [String]?
+    var key: String?
+    var app: String?
+    var url: String?
+    var command: String?
 
     init(
         action: String,
@@ -104,14 +104,14 @@ struct ActionConfig: Codable, Equatable, Sendable {
 }
 
 struct ItemConfig: Codable, Equatable, Sendable {
-    let type: String
-    let id: String?
-    let width: Double?
-    let color: String?
-    let background: String?
-    let options: [String: JSONValue]?
-    let onTap: ActionConfig?
-    let onLongPress: ActionConfig?
+    var type: String
+    var id: String?
+    var width: Double?
+    var color: String?
+    var background: String?
+    var options: [String: JSONValue]?
+    var onTap: ActionConfig?
+    var onLongPress: ActionConfig?
 
     init(
         type: String,
@@ -140,10 +140,10 @@ struct ItemConfig: Codable, Equatable, Sendable {
 }
 
 struct StateConfig: Codable, Equatable, Sendable {
-    let id: String
-    let name: String
-    let native: Bool?
-    let items: [ItemConfig]?
+    var id: String
+    var name: String
+    var native: Bool?
+    var items: [ItemConfig]?
 
     var isNative: Bool { native ?? false }
     var resolvedItems: [ItemConfig] { items ?? [] }
@@ -157,26 +157,26 @@ struct StateConfig: Codable, Equatable, Sendable {
 }
 
 struct PixelShiftConfig: Codable, Equatable, Sendable {
-    let enabled: Bool
-    let intervalSeconds: Double
+    var enabled: Bool
+    var intervalSeconds: Double
 }
 
 struct IdleDimConfig: Codable, Equatable, Sendable {
-    let enabled: Bool
-    let timeoutSeconds: Double
-    let dimAlpha: Double
+    var enabled: Bool
+    var timeoutSeconds: Double
+    var dimAlpha: Double
 
     static let `default` = IdleDimConfig(enabled: true, timeoutSeconds: 25, dimAlpha: 0.45)
 }
 
 struct ThemeConfig: Codable, Equatable, Sendable {
-    let pillHeight: Double?
-    let cornerRadius: Double?
-    let foregroundAlpha: Double?
-    let pillBackgroundAlpha: Double?
-    let iconSize: Double?
-    let minButtonWidth: Double?
-    let itemSpacing: Double?
+    var pillHeight: Double?
+    var cornerRadius: Double?
+    var foregroundAlpha: Double?
+    var pillBackgroundAlpha: Double?
+    var iconSize: Double?
+    var minButtonWidth: Double?
+    var itemSpacing: Double?
 
     static let `default` = ThemeConfig(
         pillHeight: 28,
@@ -190,19 +190,19 @@ struct ThemeConfig: Codable, Equatable, Sendable {
 }
 
 struct AppRuleConfig: Codable, Equatable, Sendable {
-    let bundleId: String?
-    let appName: String?
-    let state: String
+    var bundleId: String?
+    var appName: String?
+    var state: String
 }
 
 struct ModifierPeekConfig: Codable, Equatable, Sendable {
-    let modifier: String
-    let state: String
+    var modifier: String
+    var state: String
 }
 
 struct TriggersConfig: Codable, Equatable, Sendable {
-    let appRules: [AppRuleConfig]?
-    let modifierPeeks: [ModifierPeekConfig]?
+    var appRules: [AppRuleConfig]?
+    var modifierPeeks: [ModifierPeekConfig]?
 }
 
 enum ManualOverrideMode: String, Codable, Equatable, Sendable {
@@ -211,14 +211,14 @@ enum ManualOverrideMode: String, Codable, Equatable, Sendable {
 }
 
 struct AppConfig: Codable, Equatable, Sendable {
-    let version: Int
-    let defaultState: String
-    let manualOverrideMode: ManualOverrideMode?
-    let pixelShift: PixelShiftConfig?
-    let idleDim: IdleDimConfig?
-    let theme: ThemeConfig?
-    let triggers: TriggersConfig?
-    let states: [StateConfig]
+    var version: Int
+    var defaultState: String
+    var manualOverrideMode: ManualOverrideMode?
+    var pixelShift: PixelShiftConfig?
+    var idleDim: IdleDimConfig?
+    var theme: ThemeConfig?
+    var triggers: TriggersConfig?
+    var states: [StateConfig]
 
     var resolvedOverrideMode: ManualOverrideMode {
         manualOverrideMode ?? .untilAppChange
@@ -267,6 +267,147 @@ struct AppConfig: Codable, Equatable, Sendable {
             triggers: updatedTriggers,
             states: states
         )
+    }
+
+    mutating func addState(_ state: StateConfig) {
+        states.append(state)
+    }
+
+    @discardableResult
+    mutating func duplicateState(id: String) -> StateConfig? {
+        guard let sourceIndex = states.firstIndex(where: { $0.id == id }) else { return nil }
+        let source = states[sourceIndex]
+        let existingIds = Set(states.map(\.id))
+
+        var candidateId = "\(id)-copy"
+        var suffix = 2
+        while existingIds.contains(candidateId) {
+            candidateId = "\(id)-copy-\(suffix)"
+            suffix += 1
+        }
+
+        let copy = StateConfig(
+            id: candidateId,
+            name: "\(source.name) Copy",
+            native: source.native,
+            items: source.items
+        )
+        states.insert(copy, at: sourceIndex + 1)
+        return copy
+    }
+
+    @discardableResult
+    mutating func deleteState(id: String) -> Bool {
+        guard states.count > 1,
+              let index = states.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        states.remove(at: index)
+        if defaultState == id {
+            defaultState = states.first(where: { !$0.isNative })?.id ?? states[0].id
+        }
+        return true
+    }
+
+    @discardableResult
+    mutating func renameStateId(from oldId: String, to newId: String) -> Bool {
+        let trimmed = newId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let index = states.firstIndex(where: { $0.id == oldId }) else {
+            return false
+        }
+        if trimmed == oldId {
+            return true
+        }
+        guard !states.contains(where: { $0.id == trimmed }) else {
+            return false
+        }
+
+        states[index].id = trimmed
+        if defaultState == oldId {
+            defaultState = trimmed
+        }
+
+        if var appRules = triggers?.appRules {
+            for i in appRules.indices where appRules[i].state == oldId {
+                appRules[i].state = trimmed
+            }
+            triggers?.appRules = appRules
+        }
+
+        if var peeks = triggers?.modifierPeeks {
+            for i in peeks.indices where peeks[i].state == oldId {
+                peeks[i].state = trimmed
+            }
+            triggers?.modifierPeeks = peeks
+        }
+
+        for sIdx in states.indices {
+            guard var items = states[sIdx].items else { continue }
+            for iIdx in items.indices {
+                if items[iIdx].type == "stateButton",
+                   items[iIdx].optionString("target") == oldId {
+                    var opts = items[iIdx].options ?? [:]
+                    opts["target"] = .string(trimmed)
+                    items[iIdx].options = opts
+                }
+                if items[iIdx].onTap?.action == "switchState",
+                   items[iIdx].onTap?.state == oldId {
+                    items[iIdx].onTap?.state = trimmed
+                }
+                if items[iIdx].onLongPress?.action == "switchState",
+                   items[iIdx].onLongPress?.state == oldId {
+                    items[iIdx].onLongPress?.state = trimmed
+                }
+            }
+            states[sIdx].items = items
+        }
+
+        return true
+    }
+
+    mutating func addItem(_ item: ItemConfig, toState stateId: String, at index: Int? = nil) {
+        guard let sIdx = states.firstIndex(where: { $0.id == stateId }) else { return }
+        var items = states[sIdx].items ?? []
+        if let index {
+            let clamped = max(0, min(index, items.count))
+            items.insert(item, at: clamped)
+        } else {
+            items.append(item)
+        }
+        states[sIdx].items = items
+    }
+
+    mutating func removeItem(inState stateId: String, at index: Int) {
+        guard let sIdx = states.firstIndex(where: { $0.id == stateId }),
+              var items = states[sIdx].items,
+              items.indices.contains(index) else {
+            return
+        }
+        items.remove(at: index)
+        states[sIdx].items = items
+    }
+
+    mutating func moveItem(inState stateId: String, from sourceIndex: Int, to destinationIndex: Int) {
+        guard let sIdx = states.firstIndex(where: { $0.id == stateId }),
+              var items = states[sIdx].items,
+              items.indices.contains(sourceIndex) else {
+            return
+        }
+        let item = items.remove(at: sourceIndex)
+        let clamped = max(0, min(destinationIndex, items.count))
+        items.insert(item, at: clamped)
+        states[sIdx].items = items
+    }
+
+    mutating func updateItem(inState stateId: String, at index: Int, _ transform: (inout ItemConfig) -> Void) {
+        guard let sIdx = states.firstIndex(where: { $0.id == stateId }),
+              var items = states[sIdx].items,
+              items.indices.contains(index) else {
+            return
+        }
+        transform(&items[index])
+        states[sIdx].items = items
     }
 
     static let `default` = AppConfig(

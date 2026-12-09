@@ -25,9 +25,15 @@ Inspired by [touchbar-layers](../touchbar-layers/README.md), TouchBar Canvas pro
 - MacBook Pro with a Touch Bar running macOS 15+
 - Xcode Command Line Tools (`swiftc`)
 
-## Configuration
+## Configuration & In-App Settings
 
-On first launch, TouchBar Canvas seeds a default configuration at:
+Open **Settings…** (`Cmd+,`) from the TouchBar Canvas menu bar icon to configure everything visually:
+- **General:** Launch at Login (`SMAppService`), default state, manual override mode, Accessibility / Control Strip diagnostics, and config file actions (Reveal, Open, Reload, Reset to Defaults).
+- **Appearance & OLED:** Live-preview sliders for pill height, corner radius, opacity, icon size, spacing, Pixel Shift, and Idle Dimming.
+- **Rules & Triggers:** Ordered app-focus rules (with Running Apps picker & `.app` chooser) and modifier-key peeks.
+- **States & Layout:** Visual OLED Touch Bar strip preview, categorized widget palette (`WidgetCatalog`), metadata-driven widget options, tap/long-press action editor, and raw JSON options fallback.
+
+You can also edit the JSON configuration directly at:
 
 ```text
 ~/.config/touchbar-canvas/config.json
@@ -77,9 +83,5 @@ Add file-watched or command-polled JSON status/gauge tiles without any external 
 
 ## Architecture & Roadmap
 
-- [SPEC.md](SPEC.md) — Current v1.1 shipped architecture, config schema, services, built-in widgets, and telemetry.
-- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Phase 3 handover spec:
-  1. **Swift 6 Strict Concurrency Enforcement** (`-swift-version 6` in build/test + `PrivateTB` actor isolation)
-  2. **Edge-Case Fixes** (`toggleNative()` from app-rule `native`, `TelemetryWidget` mtime refresh on identical rewrites, shell action stdio/PATH hygiene)
-  3. **Modularization & Repo Hygiene** (extract `ScreenshotOverlayMonitor` from `StateManager`, `.gitignore` + untrack `build/`)
-  4. **Expanded Unit Tests** (`StateManager` priority/rules, `TelemetryWidget` staleness/autoColor, `FileWatcher`, `ConfigStore` recovery)
+- [SPEC.md](SPEC.md) — Current v1.2 shipped architecture, config schema, services, built-in widgets, telemetry, Settings & Visual Layout Editor, and Pass 5–7 roadmap.
+- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 4 handover spec (shipped).

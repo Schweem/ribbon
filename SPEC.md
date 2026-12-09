@@ -1,6 +1,6 @@
-# TouchBar Canvas — Architecture & Baseline Spec (v1.1 Shipped)
+# TouchBar Canvas — Architecture & Baseline Spec (v1.2 Shipped)
 
-> **Status:** v1.1 Foundation + Passes 1–3 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, and expanded unit tests).
+> **Status:** v1.2 Foundation + Passes 1–4 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, expanded unit tests, and native SwiftUI Settings, Launch at Login & Visual Layout Editor).
 
 > **Goal:** An extensible, config-driven Touch Bar engine on macOS with stock-parity controls, live hot-reload, OLED protection (pixel shift + idle dim), and dynamic context switching—designed so custom modules, external telemetry, and future GUI/IPC layers sit cleanly on top of the same core.
 
@@ -43,7 +43,16 @@ touchbar-canvas/
 │       ├── TelemetryWidget.swift       # Scriptable file-watched & command-polled JSON telemetry/meter widget
 │       ├── ScreenshotOverlayMonitor.swift # Isolated macOS screenshot overlay visibility & adaptive probe monitor
 │       ├── StateManager.swift          # 5-layer priority stack + TriggerEngine (app focus, modifier peek, overlay delegation)
-│       └── TouchBarHost.swift          # Route B single-container NSTouchBar host, idle dim, pixel shift sync, Control Strip tray, wake/sleep observers
+│       ├── TouchBarHost.swift          # Route B single-container NSTouchBar host, idle dim, pixel shift sync, Control Strip tray, wake/sleep observers
+│       ├── WidgetCatalog.swift         # Metadata-driven descriptor & option schema catalog for built-in widgets
+│       ├── LaunchAtLogin.swift         # SMAppService Launch at Login & Accessibility / Control Strip diagnostics
+│       ├── SettingsModel.swift         # ObservableObject bridge between ConfigStore/StateManager and SwiftUI Settings
+│       ├── SettingsWindowController.swift # LSUIElement NSWindow host with Edit/Window menu shortcuts & teardown-on-close
+│       ├── SettingsView.swift          # Root SwiftUI Settings container & error/warning banner
+│       ├── SettingsGeneralTab.swift    # General tab: Launch at Login, Default State, Override Mode, System Status, Config File
+│       ├── SettingsAppearanceTab.swift # Appearance & OLED tab: live-debounced theme & OLED protection sliders
+│       ├── SettingsTriggersTab.swift   # Rules & Triggers tab: App Focus Rules & Modifier Peeks editor
+│       └── SettingsLayoutTab.swift     # States & Layout tab: state sidebar, OLED strip preview, widget inspector & action editor
 ├── config/
 │   └── default-config.json             # Canonical default config (bundled into app Resources on build)
 ├── examples/
@@ -192,17 +201,18 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 - [x] Unified icon system: menu bar template glyph (with error/warning dot), Control Strip tray icon, compiled `AppIcon.icns`.
 - [x] `TelemetryWidget` (`file` + `command` modes, multi-segment payloads, staleness, `autoColor`) + `examples/mock-ai-usage.sh` & `examples/disk-free.sh`.
 
-### Hardening Passes 1–3
+### Hardening & Feature Passes 1–4
 - [x] **Pass 1:** Fixed lifecycle cleanup, muted downward scrub edge case, state override handling, and telemetry pipe race/timeout cleanup.
 - [x] **Pass 2:** Extracted shared `FileWatcher`, `PolledLevelService`, and unified `ScrubControlWidget`; added `systemOverlay` screenshot yield; expanded `scripts/test.sh` and added `scripts/install.sh`.
 - [x] **Pass 3 (Phase 3):** Enforced `-swift-version 6` strict concurrency in `build.sh` & `test.sh` (`@MainActor PrivateTB`); fixed `toggleNative()` from app-rule `native`, `TelemetryWidget` identical-bytes rewrite staleness refresh, and `ActionRunner.runShell` stdio/`PATH` hygiene; extracted `ScreenshotOverlayMonitor.swift`; added `.gitignore` and untracked `build/`; expanded `scripts/test.sh` across `ConfigStore`, `StateManager`, `TelemetryWidget`, and `FileWatcher`.
+- [x] **Pass 4:** Added native SwiftUI **Settings…** & Visual Layout Editor (`SettingsWindowController`, `SettingsModel`, 4 modular tabs), `SMAppService` Launch at Login (`LaunchAtLogin.swift`), metadata-driven `WidgetCatalog.swift`, generalized `ConfigStore.save(_:)` / debounced `applyAndScheduleSave` / `AppConfig` mutation helpers, and Pass 4 unit checks in `scripts/test.sh`.
 
 ---
 
 ## 9. Roadmap
 
-### Post-Phase 3 Extension Paths
-With Phase 3 locking in strict Swift 6 compilation, modular state/overlay separation, and automated tests, the architecture is ready for:
-* **In-app Settings & Visual Layout Editor:** SwiftUI `NSWindow` bound to `ConfigStore` and `WidgetRegistry` + Launch at Login (`SMAppService`).
-* **External IPC / CLI (`tbc`):** Local control for state switching, live widget updates, and tmux/Neovim/Raycast integration.
-* **Rich Built-In Widgets & Telemetry Providers:** Now Playing, audio output / mic-mute switcher, App Dock, Pomodoro timer, and real AI quota / git status providers.
+### Planned Multi-Pass Sequence (Post-Pass 4)
+With Pass 4 shipping the in-app Settings & Visual Layout Editor on top of strict Swift 6 concurrency, the remaining roadmap is sequenced across three focused passes:
+* **Pass 5 — Power, Optimization & Hygiene:** Timer coalescing (`timer.tolerance`), `ScreenshotOverlayMonitor` resident-polling optimization, `TelemetryWidget` command byte-diffing, idle-dim wake loop fix, `PrivateTB.removeTrayItem` teardown, `BrightnessService` display caching, and moving embedded tests into `app/Tests/`.
+* **Pass 6 — External IPC & CLI (`tbc`):** Local control for state switching, live widget/telemetry pushes, status inspection, and tmux/Neovim/Raycast integration.
+* **Pass 7 — Rich Built-In Widgets & `controls` Tab Overhaul:** Now Playing, audio output / mic-mute switcher, App Dock, Pomodoro timer, and real AI quota / git status providers—replacing the redundant sliders currently on the `controls` tab.

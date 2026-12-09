@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let actions = ActionRunner()
     private lazy var stateManager = StateManager(config: configStore.currentConfig)
     private lazy var host = TouchBarHost(configStore: configStore, stateManager: stateManager, actions: actions)
+    private lazy var settingsController = SettingsWindowController(configStore: configStore, stateManager: stateManager, host: host)
     private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu()
     private var signalSources: [DispatchSourceSignal] = []
@@ -45,16 +46,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.stateManager.updateConfig(newConfig, notify: false)
             self.host.applyConfig(newConfig)
+            self.settingsController.notifyConfigChanged()
             self.updateStatusButton()
         }
         configStore.onErrorStateChange = { [weak self] _ in
+            self?.settingsController.notifyConfigChanged()
             self?.updateStatusButton()
         }
         configStore.onWarningStateChange = { [weak self] _ in
+            self?.settingsController.notifyConfigChanged()
             self?.updateStatusButton()
         }
         stateManager.onEffectiveStateChanged = { [weak self] stateId in
             self?.host.presentState(stateId)
+            self?.settingsController.notifyActiveStateChanged(stateId)
             self?.updateStatusButton()
         }
 
@@ -81,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func teardownAndFlush() {
         guard didStart, !didTeardown else { return }
         didTeardown = true
+        configStore.flushPendingSave()
         stateManager.teardown()
         host.teardown()
         CATransaction.flush()
@@ -177,6 +183,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
         let openItem = NSMenuItem(title: "Open Config File", action: #selector(openConfig), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
@@ -229,6 +239,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let bundleId = sender.representedObject as? String else { return }
         configStore.toggleNativeAppRule(bundleId: bundleId)
         stateManager.clearManual()
+    }
+
+    @objc private func openSettings() {
+        settingsController.show()
     }
 
     @objc private func openConfig() {

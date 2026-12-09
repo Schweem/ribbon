@@ -349,6 +349,120 @@ struct TestMain {
         SystemKeyPoster.postSteppedFallback(delta: 0.03, accumulator: &acc, upKey: 0, downKey: 1, step: 0.0625)
         assert(abs(acc - 0.03) < 0.0001, "sub-step delta accumulates")
 
+        // 9. ConfigStore.save(_:), debounced live-preview save, flushPendingSave, and resetToDefault
+        let saveFile = tempDir.appendingPathComponent("save-test.json")
+        let saveStore = ConfigStore(configURL: saveFile)
+        var saveChanges = 0
+        saveStore.onChange = { _ in saveChanges += 1 }
+
+        var initialSaveCfg = AppConfig.default
+        initialSaveCfg.defaultState = "controls"
+        let didSave = saveStore.save(initialSaveCfg)
+        assert(didSave, "save(_:) returns true")
+        assert(saveStore.lastError == nil, "save(_:) clears lastError")
+        assert(saveStore.currentConfig.defaultState == "controls", "save(_:) updates currentConfig")
+        assert(saveChanges == 1, "save(_:) fires onChange once")
+
+        let changesBeforeReload = saveChanges
+        saveStore.reload(force: false)
+        assert(saveChanges == changesBeforeReload, "reload(force: false) skips redundant onChange after save(_:)")
+
+        var debouncedCfg = saveStore.currentConfig
+        debouncedCfg.theme = ThemeConfig(
+            pillHeight: 26,
+            cornerRadius: 10,
+            foregroundAlpha: 0.9,
+            pillBackgroundAlpha: 0.2,
+            iconSize: 15,
+            minButtonWidth: 50,
+            itemSpacing: 8
+        )
+        saveStore.applyAndScheduleSave(debouncedCfg, debounceMs: 500)
+        assert(saveStore.currentConfig.theme?.cornerRadius == 10, "applyAndScheduleSave updates currentConfig immediately")
+        saveStore.flushPendingSave()
+        let diskDataAfterFlush = try Data(contentsOf: saveFile)
+        let decodedAfterFlush = try JSONDecoder().decode(AppConfig.self, from: diskDataAfterFlush)
+        assert(decodedAfterFlush.theme?.cornerRadius == 10, "flushPendingSave writes pending config immediately")
+
+        assert(saveStore.resetToDefault(), "resetToDefault returns true")
+        assert(saveStore.currentConfig.defaultState == "main", "resetToDefault restores main defaultState")
+
+        // 10. AppConfig mutation helpers
+        var mutCfg = AppConfig(
+            version: 1,
+            defaultState: "main",
+            manualOverrideMode: .untilAppChange,
+            pixelShift: nil,
+            idleDim: nil,
+            theme: nil,
+            triggers: TriggersConfig(
+                appRules: [AppRuleConfig(bundleId: "com.example.App", appName: nil, state: "work")],
+                modifierPeeks: [ModifierPeekConfig(modifier: "option", state: "work")]
+            ),
+            states: [
+                StateConfig(id: "main", name: "Main", items: [
+                    ItemConfig(type: "stateButton", options: ["target": .string("work")]),
+                    ItemConfig(type: "button", onTap: ActionConfig(action: "switchState", state: "work")),
+                ]),
+                StateConfig(id: "work", name: "Work", items: [
+                    ItemConfig(type: "esc"),
+                    ItemConfig(type: "clock"),
+                ]),
+            ]
+        )
+
+        let dup1 = mutCfg.duplicateState(id: "work")
+        let dup2 = mutCfg.duplicateState(id: "work")
+        assert(dup1?.id == "work-copy", "first duplicate gets -copy suffix")
+        assert(dup2?.id == "work-copy-2", "second duplicate gets -copy-2 suffix")
+        assert(dup1?.resolvedItems.count == 2, "duplicateState copies items")
+
+        assert(!mutCfg.renameStateId(from: "work", to: ""), "renameStateId rejects empty ID")
+        assert(!mutCfg.renameStateId(from: "work", to: "main"), "renameStateId rejects duplicate ID")
+        assert(mutCfg.renameStateId(from: "work", to: "focus"), "renameStateId succeeds for unique ID")
+        assert(mutCfg.state(for: "focus") != nil && mutCfg.state(for: "work") == nil, "state ID renamed")
+        assert(mutCfg.triggers?.appRules?.first?.state == "focus", "renameStateId updates appRules")
+        assert(mutCfg.triggers?.modifierPeeks?.first?.state == "focus", "renameStateId updates modifierPeeks")
+        assert(mutCfg.state(for: "main")?.resolvedItems[0].optionString("target") == "focus", "renameStateId updates stateButton target")
+        assert(mutCfg.state(for: "main")?.resolvedItems[1].onTap?.state == "focus", "renameStateId updates switchState action")
+
+        mutCfg.addItem(ItemConfig(type: "battery"), toState: "focus", at: 1)
+        assert(mutCfg.state(for: "focus")?.resolvedItems.map(\.type) == ["esc", "battery", "clock"], "addItem inserts at index")
+        mutCfg.moveItem(inState: "focus", from: 0, to: 2)
+        assert(mutCfg.state(for: "focus")?.resolvedItems.map(\.type) == ["battery", "clock", "esc"], "moveItem reorders items")
+        mutCfg.updateItem(inState: "focus", at: 0) { $0.width = 72 }
+        assert(mutCfg.state(for: "focus")?.resolvedItems[0].width == 72, "updateItem mutates item")
+        mutCfg.removeItem(inState: "focus", at: 1)
+        assert(mutCfg.state(for: "focus")?.resolvedItems.map(\.type) == ["battery", "esc"], "removeItem removes item")
+
+        assert(mutCfg.deleteState(id: "main"), "deleteState removes default state when others exist")
+        assert(mutCfg.defaultState == "focus", "deleteState reassigns defaultState to first remaining non-native state")
+        assert(mutCfg.deleteState(id: "work-copy"), "deleteState removes work-copy")
+        assert(mutCfg.deleteState(id: "work-copy-2"), "deleteState removes work-copy-2")
+        assert(!mutCfg.deleteState(id: "focus"), "deleteState refuses deleting last remaining state")
+
+        // 11. WidgetCatalog completeness & round-trip tests
+        let registry = WidgetRegistry()
+        StockWidgets.registerAll(in: registry)
+        assert(WidgetCatalog.descriptor(for: "meter")?.type == "telemetry", "meter alias resolves to telemetry descriptor")
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        for descriptor in WidgetCatalog.all {
+            let encodedItem = try encoder.encode(descriptor.defaultItem)
+            let decodedItem = try decoder.decode(ItemConfig.self, from: encodedItem)
+            assert(decodedItem == descriptor.defaultItem, "defaultItem round-trips for \(descriptor.type)")
+
+            if descriptor.type != "flexibleSpace" {
+                let built = registry.make(for: descriptor.defaultItem, context: ctx)
+                assert(built != nil, "WidgetRegistry builds non-fallback widget for \(descriptor.type)")
+            }
+        }
+
+        // 12. LaunchAtLogin & SystemDiagnostics smoke test
+        _ = LaunchAtLogin.status
+        _ = SystemDiagnostics.controlStripMode
+
         print("All TouchBar Canvas unit checks passed.")
     }
 }

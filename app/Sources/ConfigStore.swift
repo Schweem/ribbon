@@ -15,6 +15,8 @@ final class ConfigStore {
 
     private var lastRawData: Data?
     private var watcher: FileWatcher?
+    private var pendingSaveWork: DispatchWorkItem?
+    private var pendingSaveConfig: AppConfig?
 
     init(configURL: URL? = nil) {
         if let configURL {
@@ -78,9 +80,22 @@ final class ConfigStore {
 
     func toggleNativeAppRule(bundleId: String) {
         guard let updated = currentConfig.withToggledNativeRule(for: bundleId) else { return }
+        save(updated)
+    }
+
+    @discardableResult
+    func save(_ updated: AppConfig) -> Bool {
+        pendingSaveWork?.cancel()
+        pendingSaveWork = nil
+        pendingSaveConfig = nil
+
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         do {
+            let dir = configURL.deletingLastPathComponent()
+            if !FileManager.default.fileExists(atPath: dir.path) {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
             let data = try encoder.encode(updated)
             try data.write(to: configURL, options: .atomic)
             lastRawData = data
@@ -88,11 +103,49 @@ final class ConfigStore {
             setError(nil)
             setWarning(Self.validateConfig(updated))
             onChange?(updated)
+            return true
         } catch {
             let summary = "Failed to save config: \(error.localizedDescription)"
             fputs("ConfigStore save error: \(error)\n", stderr)
             setError(summary)
+            return false
         }
+    }
+
+    func applyAndScheduleSave(_ updated: AppConfig, debounceMs: Int = 200) {
+        currentConfig = updated
+        setWarning(Self.validateConfig(updated))
+        onChange?(updated)
+
+        pendingSaveConfig = updated
+        pendingSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let pending = self.pendingSaveConfig else { return }
+                self.save(pending)
+            }
+        }
+        pendingSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(debounceMs), execute: work)
+    }
+
+    func flushPendingSave() {
+        guard let pending = pendingSaveConfig else { return }
+        pendingSaveWork?.cancel()
+        pendingSaveWork = nil
+        pendingSaveConfig = nil
+        save(pending)
+    }
+
+    @discardableResult
+    func resetToDefault() -> Bool {
+        var defaultConfig: AppConfig = .default
+        if let bundledURL = Bundle.main.url(forResource: "default-config", withExtension: "json"),
+           let data = try? Data(contentsOf: bundledURL),
+           let decoded = try? JSONDecoder().decode(AppConfig.self, from: data) {
+            defaultConfig = decoded
+        }
+        return save(defaultConfig)
     }
 
     private func seedDefaultIfNeeded() {
