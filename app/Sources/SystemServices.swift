@@ -361,7 +361,83 @@ final class VolumeService {
 }
 
 @MainActor
-final class BrightnessService {
+class PolledLevelService {
+    private(set) var level: Float = 0.5
+    private var subscribers: [UUID: (Float) -> Void] = [:]
+    private var pollTimer: Timer?
+    private var fallbackDeltaAccumulator: Float = 0
+
+    func addSubscriber(_ id: UUID, handler: @escaping (Float) -> Void) {
+        let wasEmpty = subscribers.isEmpty
+        subscribers[id] = handler
+        refresh()
+        handler(level)
+        if wasEmpty {
+            startPolling()
+        }
+    }
+
+    func removeSubscriber(_ id: UUID) {
+        subscribers.removeValue(forKey: id)
+        if subscribers.isEmpty {
+            stopPolling()
+        }
+    }
+
+    func refresh() {
+        guard let raw = readHardwareLevel(), raw >= 0 else { return }
+        let clamped = max(0, min(1, raw))
+        if abs(clamped - level) > 0.005 {
+            level = clamped
+            notifySubscribers()
+        }
+    }
+
+    func setLevel(_ value: Float) {
+        let clamped = max(0, min(1, value))
+        if writeHardwareLevel(clamped) {
+            level = clamped
+            notifySubscribers()
+            return
+        }
+        SystemKeyPoster.postSteppedFallback(
+            delta: clamped - level,
+            accumulator: &fallbackDeltaAccumulator,
+            upKey: fallbackUpKey,
+            downKey: fallbackDownKey
+        )
+        level = clamped
+        notifySubscribers()
+    }
+
+    var fallbackUpKey: Int32 { SystemKeyPoster.nxBrightnessUp }
+    var fallbackDownKey: Int32 { SystemKeyPoster.nxBrightnessDown }
+    func readHardwareLevel() -> Float? { nil }
+    func writeHardwareLevel(_ value: Float) -> Bool { false }
+
+    private func startPolling() {
+        guard pollTimer == nil else { return }
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refresh()
+            }
+        }
+    }
+
+    private func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    private func notifySubscribers() {
+        for handler in subscribers.values {
+            handler(level)
+        }
+    }
+}
+
+@MainActor
+final class BrightnessService: PolledLevelService {
     private typealias GetBrightnessFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias SetBrightnessFn = @convention(c) (CGDirectDisplayID, Float) -> Int32
 
@@ -380,26 +456,10 @@ final class BrightnessService {
         return unsafeBitCast(sym, to: SetBrightnessFn.self)
     }()
 
-    private(set) var brightness: Float = 0.5
-    private var subscribers: [UUID: (Float) -> Void] = [:]
-    private var pollTimer: Timer?
-    private var fallbackDeltaAccumulator: Float = 0
+    var brightness: Float { level }
 
-    func addSubscriber(_ id: UUID, handler: @escaping (Float) -> Void) {
-        let wasEmpty = subscribers.isEmpty
-        subscribers[id] = handler
-        refresh()
-        handler(brightness)
-        if wasEmpty {
-            startPolling()
-        }
-    }
-
-    func removeSubscriber(_ id: UUID) {
-        subscribers.removeValue(forKey: id)
-        if subscribers.isEmpty {
-            stopPolling()
-        }
+    func setBrightness(_ value: Float) {
+        setLevel(value)
     }
 
     private static func targetDisplayID() -> CGDirectDisplayID {
@@ -414,60 +474,20 @@ final class BrightnessService {
         return displays.prefix(Int(count)).first(where: { CGDisplayIsBuiltin($0) != 0 }) ?? CGMainDisplayID()
     }
 
-    func setBrightness(_ value: Float) {
-        let clamped = max(0, min(1, value))
-        if let setFn = Self.setFn, setFn(Self.targetDisplayID(), clamped) == 0 {
-            brightness = clamped
-            notifySubscribers()
-            return
-        }
-
-        // Fallback: emit NX brightness step keys
-        SystemKeyPoster.postSteppedFallback(
-            delta: clamped - brightness,
-            accumulator: &fallbackDeltaAccumulator,
-            upKey: SystemKeyPoster.nxBrightnessUp,
-            downKey: SystemKeyPoster.nxBrightnessDown
-        )
-        brightness = clamped
-        notifySubscribers()
+    override func readHardwareLevel() -> Float? {
+        guard let getFn = Self.getFn else { return nil }
+        var current: Float = level
+        return getFn(Self.targetDisplayID(), &current) == 0 ? current : nil
     }
 
-    func refresh() {
-        guard let getFn = Self.getFn else { return }
-        var current: Float = brightness
-        if getFn(Self.targetDisplayID(), &current) == 0 {
-            let clamped = max(0, min(1, current))
-            if abs(clamped - brightness) > 0.005 {
-                brightness = clamped
-                notifySubscribers()
-            }
-        }
-    }
-
-    private func startPolling() {
-        guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.refresh()
-            }
-        }
-    }
-
-    private func stopPolling() {
-        pollTimer?.invalidate()
-        pollTimer = nil
-    }
-
-    private func notifySubscribers() {
-        for handler in subscribers.values {
-            handler(brightness)
-        }
+    override func writeHardwareLevel(_ value: Float) -> Bool {
+        guard let setFn = Self.setFn else { return false }
+        return setFn(Self.targetDisplayID(), value) == 0
     }
 }
 
 @MainActor
-final class KeyboardBrightnessService {
+final class KeyboardBrightnessService: PolledLevelService {
     private static let coreBrightness = dlopen(
         "/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness",
         RTLD_LAZY
@@ -487,84 +507,30 @@ final class KeyboardBrightnessService {
     private static let getSel = NSSelectorFromString("brightnessForKeyboard:")
     private static let setSel = NSSelectorFromString("setBrightness:forKeyboard:")
 
-    private(set) var brightness: Float = 0.5
-    private var subscribers: [UUID: (Float) -> Void] = [:]
-    private var pollTimer: Timer?
-    private var fallbackDeltaAccumulator: Float = 0
-
-    func addSubscriber(_ id: UUID, handler: @escaping (Float) -> Void) {
-        let wasEmpty = subscribers.isEmpty
-        subscribers[id] = handler
-        refresh()
-        handler(brightness)
-        if wasEmpty {
-            startPolling()
-        }
-    }
-
-    func removeSubscriber(_ id: UUID) {
-        subscribers.removeValue(forKey: id)
-        if subscribers.isEmpty {
-            stopPolling()
-        }
-    }
+    var brightness: Float { level }
+    override var fallbackUpKey: Int32 { SystemKeyPoster.nxKbBrightnessUp }
+    override var fallbackDownKey: Int32 { SystemKeyPoster.nxKbBrightnessDown }
 
     func setBrightness(_ value: Float) {
-        let clamped = max(0, min(1, value))
-        if let client = Self.client,
-           let method = class_getInstanceMethod(type(of: client), Self.setSel) {
-            let fn = unsafeBitCast(method_getImplementation(method), to: SetFn.self)
-            if fn(client, Self.setSel, clamped, 1) {
-                brightness = clamped
-                notifySubscribers()
-                return
-            }
-        }
-
-        // Fallback: emit NX keyboard illumination step keys
-        SystemKeyPoster.postSteppedFallback(
-            delta: clamped - brightness,
-            accumulator: &fallbackDeltaAccumulator,
-            upKey: SystemKeyPoster.nxKbBrightnessUp,
-            downKey: SystemKeyPoster.nxKbBrightnessDown
-        )
-        brightness = clamped
-        notifySubscribers()
+        setLevel(value)
     }
 
-    func refresh() {
+    override func readHardwareLevel() -> Float? {
         guard let client = Self.client,
               let method = class_getInstanceMethod(type(of: client), Self.getSel) else {
-            return
+            return nil
         }
         let fn = unsafeBitCast(method_getImplementation(method), to: GetFn.self)
-        let raw = fn(client, Self.getSel, 1)
-        guard raw >= 0 else { return }
-        let current = max(0, min(1, raw))
-        if abs(current - brightness) > 0.005 {
-            brightness = current
-            notifySubscribers()
-        }
+        return fn(client, Self.getSel, 1)
     }
 
-    private func startPolling() {
-        guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.refresh()
-            }
+    override func writeHardwareLevel(_ value: Float) -> Bool {
+        guard let client = Self.client,
+              let method = class_getInstanceMethod(type(of: client), Self.setSel) else {
+            return false
         }
-    }
-
-    private func stopPolling() {
-        pollTimer?.invalidate()
-        pollTimer = nil
-    }
-
-    private func notifySubscribers() {
-        for handler in subscribers.values {
-            handler(brightness)
-        }
+        let fn = unsafeBitCast(method_getImplementation(method), to: SetFn.self)
+        return fn(client, Self.setSel, value, 1)
     }
 }
 

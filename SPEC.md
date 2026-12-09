@@ -12,7 +12,7 @@
 1. **Zero external dependencies.** Build is a single `swiftc` invocation (`scripts/build.sh`) linking only system frameworks (`AppKit`, `CoreAudio`, `AudioToolbox`, `IOKit`, `CoreGraphics`, `Carbon.HIToolbox`, `ApplicationServices`) plus runtime `dlopen` for private frameworks (`DFRFoundation`, `DisplayServices`, `CoreBrightness`, `login`).
 2. **Swift 6 concurrency clean.** All UI, Touch Bar, and state-management types are `@MainActor`. Timers, file-system sources, and CoreAudio property listeners hop cleanly onto `@MainActor`.
 3. **Config-first, GUI-ready.** Everything is driven by a typed, `Codable` `AppConfig` loaded from JSON and hot-reloaded on save. A future in-app SwiftUI editor window can read/write the exact same `AppConfig` and `WidgetRegistry` without a separate binary or IPC layer.
-4. **Never break the bar on a bad edit.** If a user saves malformed JSON, log the error, show a subtle warning indicator in the menu bar (`TB·⚠`), and keep the last valid configuration running.
+4. **Never break the bar on a bad edit.** If a user saves malformed JSON, log the error, show a warning dot on the menu bar icon with details in the menu, and keep the last valid configuration running.
 5. **Lifecycle hygiene.** Every widget implements `mount()` and `unmount()`. Timers, CoreAudio listeners, and background observers only run while a widget is actually on screen.
 6. **OLED-first defaults.** Pure black background (`#000000`), subtle low-alpha pills, no static bright borders, `PixelShifter` and idle dimming enabled by default.
 
@@ -33,11 +33,12 @@ touchbar-canvas/
 │       ├── PrivateTB.swift             # DFRFoundation runtime bridge
 │       ├── PixelShift.swift            # OLED PixelShifter (periodic subtle orbit)
 │       ├── Config.swift                # Codable AppConfig, ThemeConfig, IdleDimConfig, JSONValue, color parser
-│       ├── ConfigStore.swift           # File loader, default seeding, directory DispatchSource hot-reload
+│       ├── FileWatcher.swift           # Debounced parent-directory DispatchSource watcher (symlink-aware)
+│       ├── ConfigStore.swift           # File loader, default seeding, semantic validation, hot-reload
 │       ├── Actions.swift               # ActionConfig + ActionRunner (state, keystroke, mediaKey, shell, app, url, lock)
 │       ├── WidgetCore.swift            # TouchBarWidget, ResolvedTheme, WidgetContext, WidgetRegistry, TouchTile, PillLabel, ScrubPillView, ExpandableScrubView, ScrubBarView
-│       ├── SystemServices.swift        # VolumeService (CoreAudio), BrightnessService (DisplayServices), KeyboardBrightnessService (CoreBrightness), BatteryService (IOKit), SystemKeyPoster
-│       ├── StockWidgets.swift          # Built-in widgets: esc, volume, brightness, kbBrightness, media, clock, battery, button, stateButton, label, spacer
+│       ├── SystemServices.swift        # VolumeService (CoreAudio), PolledLevelService, BrightnessService (DisplayServices), KeyboardBrightnessService (CoreBrightness), BatteryService (IOKit), SystemKeyPoster
+│       ├── StockWidgets.swift          # Built-in widgets: esc, ScrubControlWidget (volume/brightness/kbBrightness), media, clock, battery, button, stateButton, label, spacer
 │       ├── TelemetryWidget.swift       # Scriptable file-watched & command-polled JSON telemetry/meter widget
 │       ├── StateManager.swift          # Priority stack (peek > manual > appRule > default) + TriggerEngine (app focus, modifier peek)
 │       └── TouchBarHost.swift          # Route B single-container NSTouchBar host, idle dim, pixel shift sync, Control Strip tray, wake/sleep observers
@@ -88,10 +89,10 @@ struct ItemConfig: Codable, Equatable, Sendable {
 }
 ```
 
-### 3.4 Hot-Reload Mechanics (`ConfigStore`)
-* Watches the **parent directory** of `config.json` with `DispatchSource.makeFileSystemObjectSource` (`.write`, `.rename`, `.attrib`) on `.main` so atomic save-and-rename editors work reliably.
+### 3.4 Hot-Reload Mechanics (`ConfigStore` + `FileWatcher`)
+* Watches the **resolved parent directory** of `config.json` with `DispatchSource.makeFileSystemObjectSource` (`.write`, `.rename`, `.attrib`, `.delete`) on `.main` so atomic save-and-rename editors and symlinked dotfiles work reliably.
 * Debounces reload events by `150ms` via `DispatchWorkItem` and compares raw bytes before re-applying.
-* On decode error: logs `DecodingError` to `stderr`, keeps `currentConfig` live, and sets `lastError` so the menu bar shows `TB·⚠`.
+* On decode error: logs `DecodingError` to `stderr`, keeps `currentConfig` live, and sets `lastError` so the menu bar icon shows a warning dot and details in the menu.
 
 ---
 

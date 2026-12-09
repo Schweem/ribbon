@@ -14,9 +14,7 @@ final class ConfigStore {
     var onWarningStateChange: ((String?) -> Void)?
 
     private var lastRawData: Data?
-    private var dirFD: Int32 = -1
-    private var dirSource: DispatchSourceFileSystemObject?
-    private var debounceWork: DispatchWorkItem?
+    private var watcher: FileWatcher?
 
     init(configURL: URL? = nil) {
         if let configURL {
@@ -35,14 +33,13 @@ final class ConfigStore {
         self.currentConfig = .default
     }
 
-    deinit {
-        dirSource?.cancel()
-    }
-
     func start() {
         seedDefaultIfNeeded()
         loadInitial()
-        startWatchingDirectory()
+        watcher = FileWatcher(url: configURL) { [weak self] in
+            self?.reload(force: false)
+        }
+        watcher?.start()
     }
 
     func reload(force: Bool = false) {
@@ -136,46 +133,6 @@ final class ConfigStore {
         reload(force: true)
     }
 
-    private func startWatchingDirectory() {
-        let dirPath = configURL.deletingLastPathComponent().path
-        let fd = open(dirPath, O_EVTONLY)
-        guard fd >= 0 else {
-            fputs("ConfigStore failed to open directory for watching: \(dirPath)\n", stderr)
-            return
-        }
-        dirFD = fd
-
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .rename, .attrib],
-            queue: .main
-        )
-
-        source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
-                self?.scheduleDebouncedReload()
-            }
-        }
-
-        source.setCancelHandler { [fd] in
-            close(fd)
-        }
-
-        dirSource = source
-        source.resume()
-    }
-
-    private func scheduleDebouncedReload() {
-        debounceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                self?.reload(force: false)
-            }
-        }
-        debounceWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: work)
-    }
-
     private func setError(_ message: String?) {
         guard lastError != message else { return }
         lastError = message
@@ -192,12 +149,18 @@ final class ConfigStore {
         "option", "alt", "control", "ctrl", "command", "cmd", "shift", "fn", "function"
     ]
 
-    private static func validateConfig(_ config: AppConfig) -> String? {
+    static func validateConfig(_ config: AppConfig) -> String? {
         var warnings: [String] = []
         if config.states.isEmpty {
             warnings.append("states array is empty")
         }
-        let stateIds = Set(config.states.map(\.id))
+        var seenIds = Set<String>()
+        for state in config.states {
+            if !seenIds.insert(state.id).inserted {
+                warnings.append("duplicate state id '\(state.id)'")
+            }
+        }
+        let stateIds = seenIds
         if !stateIds.contains(config.defaultState) {
             warnings.append("defaultState '\(config.defaultState)' does not exist")
         }
@@ -210,6 +173,22 @@ final class ConfigStore {
             }
             if !validModifiers.contains(peek.modifier.lowercased()) {
                 warnings.append("unknown modifier '\(peek.modifier)'")
+            }
+        }
+        for state in config.states {
+            for item in state.resolvedItems {
+                if item.type == "stateButton", let target = item.optionString("target"), !target.isEmpty,
+                   !stateIds.contains(target) {
+                    warnings.append("stateButton in '\(state.id)' targets unknown state '\(target)'")
+                }
+                for action in [item.onTap, item.onLongPress].compactMap({ $0 }) {
+                    if action.action == "switchState", let target = action.state, !stateIds.contains(target) {
+                        warnings.append("switchState in '\(state.id)' targets unknown state '\(target)'")
+                    }
+                    if action.action == "keystroke", let kc = action.keyCode, !(0...Int(UInt16.max)).contains(kc) {
+                        warnings.append("keystroke in '\(state.id)' has invalid keyCode \(kc)")
+                    }
+                }
             }
         }
         return warnings.isEmpty ? nil : warnings.joined(separator: "; ")

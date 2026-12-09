@@ -86,8 +86,7 @@ final class TelemetryWidget: TouchBarWidget {
     private var isMounted = false
 
     // File-watch state
-    private var dirSource: DispatchSourceFileSystemObject?
-    private var fileDebounceWork: DispatchWorkItem?
+    private var fileWatcher: FileWatcher?
     private var lastRawBytes: Data?
     private var lastFileMtime: TimeInterval?
 
@@ -169,7 +168,11 @@ final class TelemetryWidget: TouchBarWidget {
         switch mode {
         case .file(let url):
             readFile(at: url, force: true)
-            startWatchingDirectory(for: url)
+            let watcher = FileWatcher(url: url) { [weak self] in
+                self?.readFile(at: url, force: false)
+            }
+            watcher.start()
+            fileWatcher = watcher
             startStalenessTimer()
         case .command(let cmd, let interval, let timeout):
             runCommand(cmd, timeout: timeout)
@@ -189,10 +192,8 @@ final class TelemetryWidget: TouchBarWidget {
         isMounted = false
         commandGeneration += 1
 
-        fileDebounceWork?.cancel()
-        fileDebounceWork = nil
-        dirSource?.cancel()
-        dirSource = nil
+        fileWatcher?.stop()
+        fileWatcher = nil
 
         pollTimer?.invalidate()
         pollTimer = nil
@@ -207,40 +208,7 @@ final class TelemetryWidget: TouchBarWidget {
         activeProcess = nil
     }
 
-    // MARK: - File Watching
-
-    private func startWatchingDirectory(for fileURL: URL) {
-        let dirPath = fileURL.deletingLastPathComponent().path
-        let fd = open(dirPath, O_EVTONLY)
-        guard fd >= 0 else { return }
-
-        let source = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd,
-            eventMask: [.write, .rename, .attrib],
-            queue: .main
-        )
-        source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
-                self?.scheduleFileRead(for: fileURL)
-            }
-        }
-        source.setCancelHandler {
-            close(fd)
-        }
-        dirSource = source
-        source.resume()
-    }
-
-    private func scheduleFileRead(for fileURL: URL) {
-        fileDebounceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                self?.readFile(at: fileURL, force: false)
-            }
-        }
-        fileDebounceWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: work)
-    }
+    // MARK: - File Reading
 
     private func readFile(at url: URL, force: Bool) {
         guard isMounted else { return }
@@ -378,9 +346,9 @@ final class TelemetryWidget: TouchBarWidget {
 
     private func refreshStaleness() {
         guard isMounted else { return }
-        if case .file(let url) = mode, dirSource == nil {
-            startWatchingDirectory(for: url)
-            if dirSource != nil {
+        if case .file(let url) = mode, fileWatcher?.isWatching != true {
+            fileWatcher?.start()
+            if fileWatcher?.isWatching == true {
                 readFile(at: url, force: true)
             }
         }

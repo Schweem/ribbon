@@ -12,6 +12,12 @@ Inspired by [touchbar-layers](../touchbar-layers/README.md), TouchBar Canvas pro
 
 # Build, stop any running instance, and launch
 ./scripts/run.sh
+
+# Build and install to /Applications (or ~/Applications)
+./scripts/install.sh
+
+# Run unit checks
+./scripts/test.sh
 ```
 
 **Requirements:**
@@ -28,7 +34,9 @@ On first launch, TouchBar Canvas seeds a default configuration at:
 
 Override the path for testing with `TBC_CONFIG=/path/to/config.json`.
 
-Edits hot-reload automatically (~150ms debounce). If you save invalid JSON, the last good layout stays active and the menu bar indicates the error (`TB·⚠`).
+Edits hot-reload automatically (~150ms debounce, including symlinked configs). If you save invalid JSON, the last good layout stays active and the menu bar icon shows a warning dot with details in the menu.
+
+You can also toggle native Touch Bar passthrough per app directly from the menu bar (**Use Native Touch Bar for \<App\>**).
 
 See [config/default-config.json](config/default-config.json) for the full default setup (including `main`, Option-peek `controls`, and `native` stock passthrough).
 

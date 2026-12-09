@@ -23,7 +23,8 @@
   "triggers": {
     "appRules": [
       { "bundleId": "com.apple.dt.Xcode", "state": "native" },
-      { "bundleId": "com.apple.screenshot.launcher", "state": "native" }
+      { "bundleId": "com.apple.screenshot.launcher", "state": "native" },
+      { "bundleId": "com.apple.screencaptureui", "state": "native" }
     ],
     "modifierPeeks": [
       { "modifier": "option", "state": "controls" }

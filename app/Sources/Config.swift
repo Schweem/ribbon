@@ -280,6 +280,7 @@ struct AppConfig: Codable, Equatable, Sendable {
             appRules: [
                 AppRuleConfig(bundleId: "com.apple.dt.Xcode", appName: nil, state: "native"),
                 AppRuleConfig(bundleId: "com.apple.screenshot.launcher", appName: nil, state: "native"),
+                AppRuleConfig(bundleId: "com.apple.screencaptureui", appName: nil, state: "native"),
             ],
             modifierPeeks: [
                 ModifierPeekConfig(modifier: "option", state: "controls")

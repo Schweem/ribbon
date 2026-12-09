@@ -7,29 +7,33 @@ enum StockWidgets {
     @MainActor
     static func registerAll(in registry: WidgetRegistry) {
         registry.register("esc") { item, ctx in EscWidget(item: item, context: ctx) }
-        registry.register("volume") { item, ctx in VolumeWidget(item: item, context: ctx) }
+        registry.register("volume") { item, ctx in
+            ScrubControlWidget.makeVolume(item: item, context: ctx)
+        }
         registry.register("brightness") { item, ctx in
-            BrightnessWidget(
+            ScrubControlWidget.makeBrightness(
                 item: item,
                 context: ctx,
                 defaultAccent: .systemYellow,
                 lowSymbol: "sun.min.fill",
                 highSymbol: "sun.max.fill",
-                subscribe: { id, handler in ctx.brightness.addSubscriber(id, handler: handler) },
-                unsubscribe: { id in ctx.brightness.removeSubscriber(id) },
-                setValue: { val in ctx.brightness.setBrightness(val) }
+                service: ctx.brightness,
+                toggleOffValue: 0.5,
+                toggleOnValue: 1.0,
+                toggleThreshold: 0.75
             )
         }
         registry.register("kbBrightness") { item, ctx in
-            BrightnessWidget(
+            ScrubControlWidget.makeBrightness(
                 item: item,
                 context: ctx,
                 defaultAccent: .systemOrange,
                 lowSymbol: "light.min",
                 highSymbol: "light.max",
-                subscribe: { id, handler in ctx.kbBrightness.addSubscriber(id, handler: handler) },
-                unsubscribe: { id in ctx.kbBrightness.removeSubscriber(id) },
-                setValue: { val in ctx.kbBrightness.setBrightness(val) }
+                service: ctx.kbBrightness,
+                toggleOffValue: 0.0,
+                toggleOnValue: 0.75,
+                toggleThreshold: 0.1
             )
         }
         registry.register("media") { item, ctx in MediaWidget(item: item, context: ctx) }
@@ -75,7 +79,13 @@ private final class EscWidget: TouchBarWidget {
 }
 
 @MainActor
-private final class VolumeWidget: TouchBarWidget {
+private final class ScrubControlWidget: TouchBarWidget {
+    struct LevelSnapshot {
+        let level: Float
+        let isMuted: Bool
+        let symbol: String
+    }
+
     let view: NSView
     let handlesConfigGestures = true
     let managesOwnWidth: Bool
@@ -84,28 +94,104 @@ private final class VolumeWidget: TouchBarWidget {
     private let subscriberId = UUID()
     private let foregroundColor: NSColor
     private let iconSize: CGFloat
+    private let subscribe: (UUID, @escaping (LevelSnapshot) -> Void) -> Void
+    private let unsubscribe: (UUID) -> Void
+    private let setValue: (Float) -> Void
 
     private let scrubPill: ScrubPillView?
     private let expandView: ExpandableScrubView?
     private let iconView: NSImageView?
     private let scrubBar: ScrubBarView?
     private let percentLabel: NSTextField?
-    private var currentVolume: Float = 0.5
+    private var currentLevel: Float = 0.5
     private var isMuted = false
     private var settleWork: DispatchWorkItem?
 
-    init(item: ItemConfig, context: WidgetContext) {
+    static func makeVolume(item: ItemConfig, context: WidgetContext) -> ScrubControlWidget {
+        ScrubControlWidget(
+            item: item,
+            context: context,
+            defaultAccent: .systemTeal,
+            tapOptionTriggersAction: item.optionString("tapAction") == "mute",
+            accessibilityLabel: "Volume",
+            subscribe: { id, handler in
+                context.volume.addSubscriber(id) { state in
+                    let symbol: String
+                    if state.isMuted || state.volume <= 0.01 {
+                        symbol = "speaker.slash.fill"
+                    } else if state.volume < 0.34 {
+                        symbol = "speaker.wave.1.fill"
+                    } else if state.volume < 0.67 {
+                        symbol = "speaker.wave.2.fill"
+                    } else {
+                        symbol = "speaker.wave.3.fill"
+                    }
+                    handler(LevelSnapshot(level: state.volume, isMuted: state.isMuted, symbol: symbol))
+                }
+            },
+            unsubscribe: { id in context.volume.removeSubscriber(id) },
+            setValue: { val in context.volume.setVolume(val) },
+            onDefaultTap: { _ in context.volume.toggleMute() }
+        )
+    }
+
+    static func makeBrightness(
+        item: ItemConfig,
+        context: WidgetContext,
+        defaultAccent: NSColor,
+        lowSymbol: String,
+        highSymbol: String,
+        service: PolledLevelService,
+        toggleOffValue: Float,
+        toggleOnValue: Float,
+        toggleThreshold: Float
+    ) -> ScrubControlWidget {
+        ScrubControlWidget(
+            item: item,
+            context: context,
+            defaultAccent: defaultAccent,
+            tapOptionTriggersAction: item.optionString("tapAction") == "toggle",
+            accessibilityLabel: "Brightness",
+            subscribe: { id, handler in
+                service.addSubscriber(id) { value in
+                    let symbol = value < 0.5 ? lowSymbol : highSymbol
+                    handler(LevelSnapshot(level: value, isMuted: false, symbol: symbol))
+                }
+            },
+            unsubscribe: { id in service.removeSubscriber(id) },
+            setValue: { val in service.setLevel(val) },
+            onDefaultTap: { current in
+                let target: Float = current >= toggleThreshold ? toggleOffValue : toggleOnValue
+                service.setLevel(target)
+            }
+        )
+    }
+
+    private init(
+        item: ItemConfig,
+        context: WidgetContext,
+        defaultAccent: NSColor,
+        tapOptionTriggersAction: Bool,
+        accessibilityLabel: String,
+        subscribe: @escaping (UUID, @escaping (LevelSnapshot) -> Void) -> Void,
+        unsubscribe: @escaping (UUID) -> Void,
+        setValue: @escaping (Float) -> Void,
+        onDefaultTap: @escaping (Float) -> Void
+    ) {
         self.context = context
         let theme = context.theme
         self.foregroundColor = NSColor.fromConfig(item.color) ?? theme.foregroundColor
         self.iconSize = CGFloat(item.optionDouble("iconSize") ?? Double(theme.iconSize))
+        self.subscribe = subscribe
+        self.unsubscribe = unsubscribe
+        self.setValue = setValue
 
         let style = item.optionString("style") ?? ((item.optionBool("showBar") == true) ? "bar" : "expand")
         self.managesOwnWidth = (style == "expand" || style == "pill")
-        let accent = NSColor.fromConfig(item.color) ?? .systemTeal
+        let accent = NSColor.fromConfig(item.color) ?? defaultAccent
         let bg = NSColor.fromConfig(item.background) ?? theme.pillBackgroundColor
 
-        weak var weakSelf: VolumeWidget?
+        weak var weakSelf: ScrubControlWidget?
 
         if style == "expand" {
             let collapsedW = CGFloat(item.width ?? item.optionDouble("width") ?? 50)
@@ -126,20 +212,20 @@ private final class VolumeWidget: TouchBarWidget {
             self.scrubBar = nil
             self.percentLabel = nil
 
-            let tapMutesImmediately = item.optionString("tapAction") == "mute"
             let tile = TouchTile(
                 content: ev,
                 onInteraction: { [weak host = context.host] in host?.noteUserInteraction() },
                 onTap: {
+                    guard let self = weakSelf else { return }
                     if let tap = item.onTap {
                         context.actions.run(tap)
-                    } else if tapMutesImmediately {
-                        context.volume.toggleMute()
+                    } else if tapOptionTriggersAction {
+                        onDefaultTap(self.currentLevel)
                     } else if ev.isExpanded {
-                        context.volume.toggleMute()
-                        weakSelf?.expandTemporarily()
+                        onDefaultTap(self.currentLevel)
+                        self.expandTemporarily()
                     } else {
-                        weakSelf?.expandTemporarily()
+                        self.expandTemporarily()
                     }
                 },
                 onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
@@ -175,10 +261,11 @@ private final class VolumeWidget: TouchBarWidget {
                 content: pill,
                 onInteraction: { [weak host = context.host] in host?.noteUserInteraction() },
                 onTap: {
+                    guard let self = weakSelf else { return }
                     if let tap = item.onTap {
                         context.actions.run(tap)
                     } else {
-                        context.volume.toggleMute()
+                        onDefaultTap(self.currentLevel)
                     }
                 },
                 onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
@@ -206,6 +293,7 @@ private final class VolumeWidget: TouchBarWidget {
             let iv = NSImageView()
             iv.imageScaling = .scaleProportionallyDown
             iv.contentTintColor = foregroundColor
+            iv.setAccessibilityLabel(accessibilityLabel)
             iv.setContentHuggingPriority(.required, for: .horizontal)
             self.iconView = iv
             stack.addArrangedSubview(iv)
@@ -246,10 +334,11 @@ private final class VolumeWidget: TouchBarWidget {
                 content: container,
                 onInteraction: { [weak host = context.host] in host?.noteUserInteraction() },
                 onTap: {
+                    guard let self = weakSelf else { return }
                     if let tap = item.onTap {
                         context.actions.run(tap)
                     } else {
-                        context.volume.toggleMute()
+                        onDefaultTap(self.currentLevel)
                     }
                 },
                 onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
@@ -268,20 +357,31 @@ private final class VolumeWidget: TouchBarWidget {
     }
 
     func mount() {
-        context.volume.addSubscriber(subscriberId) { [weak self] state in
-            self?.update(state)
+        subscribe(subscriberId) { [weak self] snapshot in
+            self?.update(snapshot)
         }
     }
 
     func unmount() {
         settleWork?.cancel()
         settleWork = nil
-        context.volume.removeSubscriber(subscriberId)
+        unsubscribe(subscriberId)
+    }
+
+    private func collapseImmediately() {
+        settleWork?.cancel()
+        settleWork = nil
+        expandView?.isExpanded = false
+        scrubPill?.isActive = false
+        scrubBar?.isActive = false
     }
 
     private func expandTemporarily() {
         settleWork?.cancel()
         settleWork = nil
+        context.host.beginExclusiveExpand(owner: self) { [weak self] in
+            self?.collapseImmediately()
+        }
         expandView?.isExpanded = true
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
@@ -296,6 +396,11 @@ private final class VolumeWidget: TouchBarWidget {
         settleWork?.cancel()
         settleWork = nil
         if active {
+            if expandView != nil {
+                context.host.beginExclusiveExpand(owner: self) { [weak self] in
+                    self?.collapseImmediately()
+                }
+            }
             expandView?.isExpanded = true
             scrubPill?.isActive = true
             scrubBar?.isActive = true
@@ -316,332 +421,36 @@ private final class VolumeWidget: TouchBarWidget {
     private func applyPanDelta(_ delta: CGFloat, sensitivity: Float) {
         if isMuted {
             guard delta > 0 else { return }
-            currentVolume = 0
+            currentLevel = 0
         }
-        let next = max(0, min(1, currentVolume + Float(delta) / sensitivity))
-        currentVolume = next
-        context.volume.setVolume(next)
+        let next = max(0, min(1, currentLevel + Float(delta) / sensitivity))
+        currentLevel = next
+        setValue(next)
     }
 
-    private func update(_ state: VolumeState) {
-        currentVolume = state.volume
-        isMuted = state.isMuted
-        let symbolName: String
-        if state.isMuted || state.volume <= 0.01 {
-            symbolName = "speaker.slash.fill"
-        } else if state.volume < 0.34 {
-            symbolName = "speaker.wave.1.fill"
-        } else if state.volume < 0.67 {
-            symbolName = "speaker.wave.2.fill"
-        } else {
-            symbolName = "speaker.wave.3.fill"
-        }
+    private func update(_ snapshot: LevelSnapshot) {
+        currentLevel = snapshot.level
+        isMuted = snapshot.isMuted
 
-        let tint = state.isMuted ? foregroundColor.withAlphaComponent(0.45) : foregroundColor
-        let effective = state.isMuted ? 0 : CGFloat(state.volume)
+        let tint = snapshot.isMuted ? foregroundColor.withAlphaComponent(0.45) : foregroundColor
+        let effective = snapshot.isMuted ? 0 : CGFloat(snapshot.level)
 
         if let expandView {
-            expandView.setSymbol(symbolName, tint: tint)
+            expandView.setSymbol(snapshot.symbol, tint: tint)
             expandView.value = effective
         }
         if let scrubPill {
-            scrubPill.setSymbol(symbolName, tint: tint)
+            scrubPill.setSymbol(snapshot.symbol, tint: tint)
             scrubPill.value = effective
         }
         if let iconView {
             let config = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
-            iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Volume")?
+            iconView.image = NSImage(systemSymbolName: snapshot.symbol, accessibilityDescription: nil)?
                 .withSymbolConfiguration(config)
             iconView.contentTintColor = tint
         }
         scrubBar?.value = effective
         percentLabel?.stringValue = "\(Int((effective * 100).rounded()))%"
-    }
-}
-
-@MainActor
-private final class BrightnessWidget: TouchBarWidget {
-    let view: NSView
-    let handlesConfigGestures = true
-    let managesOwnWidth: Bool
-
-    private let subscriberId = UUID()
-    private let foregroundColor: NSColor
-    private let iconSize: CGFloat
-    private let lowSymbol: String
-    private let highSymbol: String
-    private let subscribe: (UUID, @escaping (Float) -> Void) -> Void
-    private let unsubscribe: (UUID) -> Void
-
-    private let scrubPill: ScrubPillView?
-    private let expandView: ExpandableScrubView?
-    private let iconView: NSImageView?
-    private let scrubBar: ScrubBarView?
-    private let percentLabel: NSTextField?
-    private var currentBrightness: Float = 0.5
-    private var settleWork: DispatchWorkItem?
-
-    init(
-        item: ItemConfig,
-        context: WidgetContext,
-        defaultAccent: NSColor,
-        lowSymbol: String,
-        highSymbol: String,
-        subscribe: @escaping (UUID, @escaping (Float) -> Void) -> Void,
-        unsubscribe: @escaping (UUID) -> Void,
-        setValue: @escaping (Float) -> Void
-    ) {
-        let theme = context.theme
-        self.foregroundColor = NSColor.fromConfig(item.color) ?? theme.foregroundColor
-        self.iconSize = CGFloat(item.optionDouble("iconSize") ?? Double(theme.iconSize))
-        self.lowSymbol = lowSymbol
-        self.highSymbol = highSymbol
-        self.subscribe = subscribe
-        self.unsubscribe = unsubscribe
-
-        let style = item.optionString("style") ?? ((item.optionBool("showBar") == true) ? "bar" : "expand")
-        self.managesOwnWidth = (style == "expand" || style == "pill")
-        let accent = NSColor.fromConfig(item.color) ?? defaultAccent
-        let bg = NSColor.fromConfig(item.background) ?? theme.pillBackgroundColor
-
-        weak var weakSelf: BrightnessWidget?
-
-        if style == "expand" {
-            let collapsedW = CGFloat(item.width ?? item.optionDouble("width") ?? 50)
-            let expandedW = CGFloat(item.optionDouble("expandedWidth") ?? 148)
-            let ev = ExpandableScrubView(
-                collapsedWidth: collapsedW,
-                expandedWidth: expandedW,
-                height: theme.pillHeight,
-                cornerRadius: theme.cornerRadius,
-                iconSize: iconSize,
-                foregroundColor: foregroundColor,
-                backgroundColor: bg,
-                accentColor: accent
-            )
-            self.expandView = ev
-            self.scrubPill = nil
-            self.iconView = nil
-            self.scrubBar = nil
-            self.percentLabel = nil
-
-            let tapToggles = item.optionString("tapAction") == "toggle"
-            let tile = TouchTile(
-                content: ev,
-                onInteraction: { [weak host = context.host] in host?.noteUserInteraction() },
-                onTap: {
-                    if let tap = item.onTap {
-                        context.actions.run(tap)
-                    } else if tapToggles, let self = weakSelf {
-                        let target: Float = self.currentBrightness >= 0.75 ? 0.5 : 1.0
-                        setValue(target)
-                    } else {
-                        weakSelf?.expandTemporarily()
-                    }
-                },
-                onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
-                onPanDelta: { delta in
-                    guard let self = weakSelf else { return }
-                    let sensitivity = Float(max(expandedW - 40, 110))
-                    let next = max(0, min(1, self.currentBrightness + Float(delta) / sensitivity))
-                    self.currentBrightness = next
-                    setValue(next)
-                },
-                onPanActive: { active in
-                    weakSelf?.setScrubActive(active)
-                }
-            )
-            self.view = tile
-            weakSelf = self
-        } else if style == "pill" {
-            self.expandView = nil
-            let pillWidth = CGFloat(item.width ?? item.optionDouble("width") ?? 58)
-            let fillStyle: ScrubPillView.FillStyle = (item.optionString("fillStyle") == "line") ? .line : .fill
-            let pill = ScrubPillView(
-                width: pillWidth,
-                height: theme.pillHeight,
-                cornerRadius: theme.cornerRadius,
-                iconSize: iconSize,
-                foregroundColor: foregroundColor,
-                backgroundColor: bg,
-                accentColor: accent,
-                fillStyle: fillStyle
-            )
-            self.scrubPill = pill
-            self.iconView = nil
-            self.scrubBar = nil
-            self.percentLabel = nil
-
-            let tile = TouchTile(
-                content: pill,
-                onInteraction: { [weak host = context.host] in host?.noteUserInteraction() },
-                onTap: {
-                    if let tap = item.onTap {
-                        context.actions.run(tap)
-                    } else if let self = weakSelf {
-                        let target: Float = self.currentBrightness >= 0.75 ? 0.5 : 1.0
-                        setValue(target)
-                    }
-                },
-                onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
-                onPanDelta: { delta in
-                    guard let self = weakSelf else { return }
-                    let sensitivity = Float(max(pillWidth, 110))
-                    let next = max(0, min(1, self.currentBrightness + Float(delta) / sensitivity))
-                    self.currentBrightness = next
-                    setValue(next)
-                },
-                onPanActive: { active in
-                    weakSelf?.setScrubActive(active)
-                }
-            )
-            self.view = tile
-            weakSelf = self
-        } else {
-            self.expandView = nil
-            self.scrubPill = nil
-            let showBar = item.optionBool("showBar") ?? true
-            let showPercent = item.optionBool("showPercent") ?? false
-            let barWidth = CGFloat(item.optionDouble("barWidth") ?? 72)
-
-            let stack = NSStackView()
-            stack.orientation = .horizontal
-            stack.alignment = .centerY
-            stack.spacing = 6
-
-            let iv = NSImageView()
-            iv.imageScaling = .scaleProportionallyDown
-            iv.contentTintColor = foregroundColor
-            iv.setContentHuggingPriority(.required, for: .horizontal)
-            self.iconView = iv
-            stack.addArrangedSubview(iv)
-
-            if showBar {
-                let bar = ScrubBarView(barWidth: barWidth, fillColor: accent)
-                self.scrubBar = bar
-                stack.addArrangedSubview(bar)
-            } else {
-                self.scrubBar = nil
-            }
-
-            if showPercent {
-                let label = NSTextField(labelWithString: "50%")
-                label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-                label.textColor = foregroundColor.withAlphaComponent(0.85)
-                label.setContentHuggingPriority(.required, for: .horizontal)
-                self.percentLabel = label
-                stack.addArrangedSubview(label)
-            } else {
-                self.percentLabel = nil
-            }
-
-            let container = NSView()
-            container.wantsLayer = true
-            container.layer?.backgroundColor = bg.cgColor
-            container.layer?.cornerRadius = theme.cornerRadius
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
-                stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
-                stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-                container.heightAnchor.constraint(equalToConstant: theme.pillHeight),
-            ])
-
-            let tile = TouchTile(
-                content: container,
-                onInteraction: { [weak host = context.host] in host?.noteUserInteraction() },
-                onTap: {
-                    if let tap = item.onTap {
-                        context.actions.run(tap)
-                    } else if let self = weakSelf {
-                        let target: Float = self.currentBrightness >= 0.75 ? 0.5 : 1.0
-                        setValue(target)
-                    }
-                },
-                onLongPress: item.onLongPress.map { action in { context.actions.run(action) } },
-                onPanDelta: { delta in
-                    guard let self = weakSelf else { return }
-                    let width = self.scrubBar?.bounds.width ?? barWidth
-                    let sensitivity = Float(max(width, 90))
-                    let next = max(0, min(1, self.currentBrightness + Float(delta) / sensitivity))
-                    self.currentBrightness = next
-                    setValue(next)
-                },
-                onPanActive: { active in
-                    weakSelf?.setScrubActive(active)
-                }
-            )
-            self.view = tile
-            weakSelf = self
-        }
-    }
-
-    func mount() {
-        subscribe(subscriberId) { [weak self] value in
-            self?.update(value)
-        }
-    }
-
-    func unmount() {
-        settleWork?.cancel()
-        settleWork = nil
-        unsubscribe(subscriberId)
-    }
-
-    private func expandTemporarily() {
-        settleWork?.cancel()
-        settleWork = nil
-        expandView?.isExpanded = true
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                self?.expandView?.isExpanded = false
-            }
-        }
-        settleWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
-    }
-
-    private func setScrubActive(_ active: Bool) {
-        settleWork?.cancel()
-        settleWork = nil
-        if active {
-            expandView?.isExpanded = true
-            scrubPill?.isActive = true
-            scrubBar?.isActive = true
-        } else {
-            let delayMs = expandView != nil ? 1000 : 600
-            let work = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.expandView?.isExpanded = false
-                    self?.scrubPill?.isActive = false
-                    self?.scrubBar?.isActive = false
-                }
-            }
-            settleWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: work)
-        }
-    }
-
-    private func update(_ value: Float) {
-        currentBrightness = value
-        let symbolName = value < 0.5 ? lowSymbol : highSymbol
-
-        if let expandView {
-            expandView.setSymbol(symbolName, tint: foregroundColor)
-            expandView.value = CGFloat(value)
-        }
-        if let scrubPill {
-            scrubPill.setSymbol(symbolName, tint: foregroundColor)
-            scrubPill.value = CGFloat(value)
-        }
-        if let iconView {
-            let config = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
-            iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Brightness")?
-                .withSymbolConfiguration(config)
-        }
-        scrubBar?.value = CGFloat(value)
-        percentLabel?.stringValue = "\(Int((value * 100).rounded()))%"
     }
 }
 

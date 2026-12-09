@@ -11,6 +11,7 @@ final class PixelShifter {
             if !isEnabled {
                 currentOffset = .zero
             }
+            syncTimer()
             onOffsetChanged?(currentOffset)
         }
     }
@@ -39,38 +40,38 @@ final class PixelShifter {
     init(enabled: Bool = true, interval: TimeInterval = 90) {
         self.isEnabled = enabled
         self.interval = max(10, interval)
-        startTimer()
+        syncTimer()
     }
 
     func configure(enabled: Bool, interval: TimeInterval) {
         let clampedInterval = max(10, interval)
         let intervalChanged = abs(clampedInterval - self.interval) > 0.01
         self.interval = clampedInterval
-        if intervalChanged && !isPaused {
+        if intervalChanged, timer != nil {
             timer?.invalidate()
             timer = nil
-            startTimer()
         }
         self.isEnabled = enabled
+        syncTimer()
     }
 
     func setPaused(_ paused: Bool) {
         guard isPaused != paused else { return }
         isPaused = paused
-        if paused {
-            timer?.invalidate()
-            timer = nil
-        } else {
-            startTimer()
-        }
+        syncTimer()
     }
 
-    private func startTimer() {
-        guard timer == nil, !isPaused else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.advance()
+    private func syncTimer() {
+        let shouldRun = isEnabled && !isPaused
+        if shouldRun && timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.advance()
+                }
             }
+        } else if !shouldRun, let existing = timer {
+            existing.invalidate()
+            timer = nil
         }
     }
 

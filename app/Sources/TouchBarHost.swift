@@ -37,6 +37,8 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private var activityWakeMonitors: [Any] = []
     private var isDimmed = false
     private var userPixelShiftOverride: Bool?
+    private weak var expandedOwner: AnyObject?
+    private var collapseExpandedOwner: (() -> Void)?
 
     let pixelShifter = PixelShifter(enabled: true, interval: 90)
     let registry = WidgetRegistry()
@@ -83,6 +85,14 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         guard stateId != activeStateId else { return }
         activeStateId = stateId
         apply()
+    }
+
+    func beginExclusiveExpand(owner: AnyObject, collapse: @escaping () -> Void) {
+        if let current = expandedOwner, current !== owner {
+            collapseExpandedOwner?()
+        }
+        expandedOwner = owner
+        collapseExpandedOwner = collapse
     }
 
     func noteUserInteraction() {
@@ -279,6 +289,11 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             contentStack.addArrangedSubview(view)
         }
 
+        for widget in activeWidgets {
+            widget.mount()
+        }
+        rootContainer.layoutSubtreeIfNeeded()
+
         // Present once; custom <-> custom state switches reuse the live bar with zero flash.
         if bar == nil {
             let newBar = NSTouchBar()
@@ -288,10 +303,6 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
             PrivateTB.setControlStripPresence(Self.trayId, true)
             PrivateTB.present(newBar, placement: placement, trayId: Self.trayId)
-        }
-
-        for widget in activeWidgets {
-            widget.mount()
         }
 
         noteUserInteraction()
@@ -305,6 +316,8 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     }
 
     private func unmountAll() {
+        expandedOwner = nil
+        collapseExpandedOwner = nil
         for widget in activeWidgets {
             widget.unmount()
         }
