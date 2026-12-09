@@ -4,8 +4,15 @@ import AppKit
 
 @MainActor
 enum AppIcons {
+    private static let cachedMenuBarNormal: NSImage = makeMenuBarIcon(hasError: false)
+    private static let cachedMenuBarError: NSImage = makeMenuBarIcon(hasError: true)
+
     /// Monochrome 20×18pt template icon for NSStatusBar.
     static func menuBarIcon(hasError: Bool = false) -> NSImage {
+        hasError ? cachedMenuBarError : cachedMenuBarNormal
+    }
+
+    private static func makeMenuBarIcon(hasError: Bool) -> NSImage {
         let size = NSSize(width: 20, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
             NSColor.black.setStroke()

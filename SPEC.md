@@ -28,7 +28,8 @@ touchbar-canvas/
 ├── app/
 │   ├── Info.plist
 │   └── Sources/
-│       ├── main.swift                  # AppDelegate, menu bar UI, startup/teardown
+│       ├── main.swift                  # AppDelegate, menu bar UI, single-instance & signal handling
+│       ├── AppIcons.swift              # Menu bar & Control Strip tray template glyphs
 │       ├── PrivateTB.swift             # DFRFoundation runtime bridge
 │       ├── PixelShift.swift            # OLED PixelShifter (periodic subtle orbit)
 │       ├── Config.swift                # Codable AppConfig, ThemeConfig, IdleDimConfig, JSONValue, color parser
@@ -37,6 +38,7 @@ touchbar-canvas/
 │       ├── WidgetCore.swift            # TouchBarWidget, ResolvedTheme, WidgetContext, WidgetRegistry, TouchTile, PillLabel, ScrubPillView, ExpandableScrubView, ScrubBarView
 │       ├── SystemServices.swift        # VolumeService (CoreAudio), BrightnessService (DisplayServices), KeyboardBrightnessService (CoreBrightness), BatteryService (IOKit), SystemKeyPoster
 │       ├── StockWidgets.swift          # Built-in widgets: esc, volume, brightness, kbBrightness, media, clock, battery, button, stateButton, label, spacer
+│       ├── TelemetryWidget.swift       # Scriptable file-watched & command-polled JSON telemetry/meter widget
 │       ├── StateManager.swift          # Priority stack (peek > manual > appRule > default) + TriggerEngine (app focus, modifier peek)
 │       └── TouchBarHost.swift          # Route B single-container NSTouchBar host, idle dim, pixel shift sync, Control Strip tray, wake/sleep observers
 ├── config/
@@ -151,6 +153,7 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 | `stateButton` | `PillLabel` highlighted when `target` is active | `label`, `symbol`, `target`, `minWidth`, `iconSize` |
 | `label` | Static text/symbol display | `text`, `symbol`, `fontSize` |
 | `spacer` | Fixed-width empty view | `width` (default `12`) |
+| `telemetry` (`meter`) | File-watched or command-polled JSON status/gauge pill | `source` (`"file"`\|`"command"`), `path`, `command`, `intervalSeconds`, `timeoutSeconds`, `staleAfterSeconds`, `placeholder`, `barWidth`, `autoColor` |
 
 ---
 

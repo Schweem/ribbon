@@ -39,6 +39,8 @@ enum StockWidgets {
         registry.register("stateButton") { item, ctx in StateButtonWidget(item: item, context: ctx) }
         registry.register("label") { item, ctx in LabelWidget(item: item, context: ctx) }
         registry.register("spacer") { item, _ in SpacerWidget(item: item) }
+        registry.register("telemetry") { item, ctx in TelemetryWidget(item: item, context: ctx) }
+        registry.register("meter") { item, ctx in TelemetryWidget(item: item, context: ctx) }
     }
 }
 
@@ -662,6 +664,7 @@ private final class MediaWidget: TouchBarWidget {
             capsule.wantsLayer = true
             capsule.layer?.backgroundColor = bg.cgColor
             capsule.layer?.cornerRadius = theme.cornerRadius
+            capsule.layer?.masksToBounds = true
 
             let stack = NSStackView()
             stack.orientation = .horizontal

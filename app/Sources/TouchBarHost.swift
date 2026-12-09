@@ -35,6 +35,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private var idleDimTimer: Timer?
     private var activityWakeMonitors: [Any] = []
     private var isDimmed = false
+    private var userPixelShiftOverride: Bool?
 
     let pixelShifter = PixelShifter(enabled: true, interval: 90)
     let registry = WidgetRegistry()
@@ -123,11 +124,17 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         apply()
     }
 
+    func setUserPixelShiftEnabled(_ enabled: Bool) {
+        userPixelShiftOverride = enabled
+        pixelShifter.isEnabled = enabled
+    }
+
     @objc private func handleSleep() {
         pixelShifter.setPaused(true)
         removeActivityWakeMonitors()
         idleDimTimer?.invalidate()
         idleDimTimer = nil
+        unmountAll()
     }
 
     @objc private func handleTrayTap() {
@@ -191,7 +198,8 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
     private func applyShiftConfig(_ cfg: AppConfig) {
         if let shift = cfg.pixelShift {
-            pixelShifter.configure(enabled: shift.enabled, interval: shift.intervalSeconds)
+            let effectiveEnabled = userPixelShiftOverride ?? shift.enabled
+            pixelShifter.configure(enabled: effectiveEnabled, interval: shift.intervalSeconds)
         }
         syncPixelShiftOffset()
     }

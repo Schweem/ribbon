@@ -64,7 +64,7 @@ final class StateManager {
         }
     }
 
-    func updateConfig(_ newConfig: AppConfig) {
+    func updateConfig(_ newConfig: AppConfig, notify: Bool = true) {
         self.config = newConfig
         if let manualStateId, newConfig.state(for: manualStateId) == nil {
             self.manualStateId = nil
@@ -73,7 +73,7 @@ final class StateManager {
             self.peekStateId = nil
         }
         evaluateFrontmostApp(NSWorkspace.shared.frontmostApplication, isAppChange: false)
-        recomputeEffectiveState(notify: true)
+        recomputeEffectiveState(notify: notify)
     }
 
     func selectManual(_ stateId: String) {

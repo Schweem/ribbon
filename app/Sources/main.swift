@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var stateManager = StateManager(config: configStore.currentConfig)
     private lazy var host = TouchBarHost(configStore: configStore, stateManager: stateManager, actions: actions)
     private var statusItem: NSStatusItem?
+    private let statusMenu = NSMenu()
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -40,28 +41,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         configStore.onChange = { [weak self] newConfig in
             guard let self else { return }
-            self.stateManager.updateConfig(newConfig)
+            self.stateManager.updateConfig(newConfig, notify: false)
             self.host.applyConfig(newConfig)
-            self.rebuildMenu()
+            self.updateStatusButton()
         }
         configStore.onErrorStateChange = { [weak self] _ in
-            self?.rebuildMenu()
+            self?.updateStatusButton()
         }
         configStore.onWarningStateChange = { [weak self] _ in
-            self?.rebuildMenu()
+            self?.updateStatusButton()
         }
         stateManager.onEffectiveStateChanged = { [weak self] stateId in
             self?.host.presentState(stateId)
-            self?.rebuildMenu()
+            self?.updateStatusButton()
         }
 
         configStore.start()
-        stateManager.updateConfig(configStore.currentConfig)
+        stateManager.updateConfig(configStore.currentConfig, notify: false)
         stateManager.start()
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusMenu.delegate = self
+        item.menu = statusMenu
+        statusItem = item
         host.start(with: configStore.currentConfig)
-        rebuildMenu()
+        updateStatusButton()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -70,10 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        rebuildMenu()
+        populateMenu(menu)
     }
 
-    private func rebuildMenu() {
+    private func updateStatusButton() {
         guard let statusItem else { return }
         let config = configStore.currentConfig
         let activeId = stateManager.effectiveStateId
@@ -84,9 +88,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.imagePosition = .imageOnly
         statusItem.button?.title = ""
         statusItem.button?.toolTip = hasIssue ? "TouchBar Canvas (Config Issue)" : "TouchBar Canvas — \(activeName)"
+    }
 
-        let menu = NSMenu()
-        menu.delegate = self
+    private func populateMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let config = configStore.currentConfig
+        let activeId = stateManager.effectiveStateId
 
         let headerItem = NSMenuItem()
         let headerView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 22))
@@ -176,8 +183,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let quitItem = NSMenuItem(title: "Quit (Restore Stock Touch Bar)", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
-
-        statusItem.menu = menu
     }
 
     @objc private func pickState(_ sender: NSMenuItem) {
@@ -204,8 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func togglePixelShift() {
-        host.pixelShifter.isEnabled.toggle()
-        rebuildMenu()
+        host.setUserPixelShiftEnabled(!host.pixelShifter.isEnabled)
     }
 
     @objc private func openAccessibilitySettings() {
@@ -215,8 +219,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func quitApp() {
-        stateManager.teardown()
-        host.teardown()
         NSApp.terminate(nil)
     }
 

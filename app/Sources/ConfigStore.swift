@@ -82,7 +82,7 @@ final class ConfigStore {
     func toggleNativeAppRule(bundleId: String) {
         guard let updated = currentConfig.withToggledNativeRule(for: bundleId) else { return }
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         do {
             let data = try encoder.encode(updated)
             try data.write(to: configURL, options: .atomic)

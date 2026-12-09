@@ -32,6 +32,33 @@ Edits hot-reload automatically (~150ms debounce). If you save invalid JSON, the 
 
 See [config/default-config.json](config/default-config.json) for the full default setup (including `main`, Option-peek `controls`, and `native` stock passthrough).
 
+### Scriptable Telemetry (`telemetry`)
+
+Add file-watched or command-polled JSON status/gauge tiles without any external dependencies compiled into the app. See [examples/mock-ai-usage.sh](examples/mock-ai-usage.sh) and [examples/disk-free.sh](examples/disk-free.sh):
+
+```json
+{
+  "type": "telemetry",
+  "options": {
+    "source": "file",
+    "path": "~/.cache/touchbar-canvas/ai-usage.json",
+    "staleAfterSeconds": 900,
+    "placeholder": "AI N/A"
+  }
+}
+```
+
+```json
+{
+  "type": "telemetry",
+  "options": {
+    "source": "command",
+    "command": "/path/to/touchbar-canvas/examples/disk-free.sh",
+    "intervalSeconds": 30
+  }
+}
+```
+
 ## Permissions
 
 - **Volume, brightness, keyboard backlight, battery, clock, app switching, and app launch** work without extra permissions.

@@ -38,6 +38,24 @@ enum SystemKeyPoster {
         postSystemDefinedKey(key, down: false)
     }
 
+    static func postSteppedFallback(
+        delta: Float,
+        accumulator: inout Float,
+        upKey: Int32,
+        downKey: Int32,
+        step: Float = 0.0625
+    ) {
+        accumulator += delta
+        while accumulator >= step {
+            postMediaKey(upKey)
+            accumulator -= step
+        }
+        while accumulator <= -step {
+            postMediaKey(downKey)
+            accumulator += step
+        }
+    }
+
     private static func postSystemDefinedKey(_ key: Int32, down: Bool) {
         let flags = NSEvent.ModifierFlags(rawValue: down ? 0xa00 : 0xb00)
         let data1 = Int((key << 16) | (down ? 0xa00 : 0xb00))
@@ -147,16 +165,12 @@ final class VolumeService {
         }
 
         // Fallback for devices without virtual main volume (e.g. certain USB DACs)
-        let step: Float = 0.0625
-        fallbackDeltaAccumulator += (clamped - state.volume)
-        while fallbackDeltaAccumulator >= step {
-            SystemKeyPoster.postMediaKey(SystemKeyPoster.nxSoundUp)
-            fallbackDeltaAccumulator -= step
-        }
-        while fallbackDeltaAccumulator <= -step {
-            SystemKeyPoster.postMediaKey(SystemKeyPoster.nxSoundDown)
-            fallbackDeltaAccumulator += step
-        }
+        SystemKeyPoster.postSteppedFallback(
+            delta: clamped - state.volume,
+            accumulator: &fallbackDeltaAccumulator,
+            upKey: SystemKeyPoster.nxSoundUp,
+            downKey: SystemKeyPoster.nxSoundDown
+        )
         state.volume = clamped
         notifySubscribers()
     }
@@ -369,6 +383,7 @@ final class BrightnessService {
     private(set) var brightness: Float = 0.5
     private var subscribers: [UUID: (Float) -> Void] = [:]
     private var pollTimer: Timer?
+    private var fallbackDeltaAccumulator: Float = 0
 
     func addSubscriber(_ id: UUID, handler: @escaping (Float) -> Void) {
         let wasEmpty = subscribers.isEmpty
@@ -408,13 +423,13 @@ final class BrightnessService {
         }
 
         // Fallback: emit NX brightness step keys
-        if clamped > brightness + 0.02 {
-            SystemKeyPoster.postMediaKey(SystemKeyPoster.nxBrightnessUp)
-            brightness = clamped
-        } else if clamped < brightness - 0.02 {
-            SystemKeyPoster.postMediaKey(SystemKeyPoster.nxBrightnessDown)
-            brightness = clamped
-        }
+        SystemKeyPoster.postSteppedFallback(
+            delta: clamped - brightness,
+            accumulator: &fallbackDeltaAccumulator,
+            upKey: SystemKeyPoster.nxBrightnessUp,
+            downKey: SystemKeyPoster.nxBrightnessDown
+        )
+        brightness = clamped
         notifySubscribers()
     }
 
@@ -475,6 +490,7 @@ final class KeyboardBrightnessService {
     private(set) var brightness: Float = 0.5
     private var subscribers: [UUID: (Float) -> Void] = [:]
     private var pollTimer: Timer?
+    private var fallbackDeltaAccumulator: Float = 0
 
     func addSubscriber(_ id: UUID, handler: @escaping (Float) -> Void) {
         let wasEmpty = subscribers.isEmpty
@@ -505,13 +521,13 @@ final class KeyboardBrightnessService {
         }
 
         // Fallback: emit NX keyboard illumination step keys
-        if clamped > brightness + 0.02 {
-            SystemKeyPoster.postMediaKey(SystemKeyPoster.nxKbBrightnessUp)
-            brightness = clamped
-        } else if clamped < brightness - 0.02 {
-            SystemKeyPoster.postMediaKey(SystemKeyPoster.nxKbBrightnessDown)
-            brightness = clamped
-        }
+        SystemKeyPoster.postSteppedFallback(
+            delta: clamped - brightness,
+            accumulator: &fallbackDeltaAccumulator,
+            upKey: SystemKeyPoster.nxKbBrightnessUp,
+            downKey: SystemKeyPoster.nxKbBrightnessDown
+        )
+        brightness = clamped
         notifySubscribers()
     }
 

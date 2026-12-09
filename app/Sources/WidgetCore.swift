@@ -116,6 +116,11 @@ final class StaticWidget: TouchBarWidget {
     }
 }
 
+@MainActor
+private final class PassThroughOverlay: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 /// Wraps any NSView with direct Touch Bar tap, long-press, and horizontal swipe/pan handling.
 @MainActor
 final class TouchTile: NSView, NSGestureRecognizerDelegate {
@@ -126,7 +131,7 @@ final class TouchTile: NSView, NSGestureRecognizerDelegate {
     private let onPanActive: ((Bool) -> Void)?
     private var lastPanX: CGFloat = 0
 
-    private let highlightOverlay = NSView()
+    private let highlightOverlay = PassThroughOverlay()
     private var clickRecognizer: NSClickGestureRecognizer?
     private var longPressRecognizer: NSPressGestureRecognizer?
     private var panRecognizer: NSPanGestureRecognizer?

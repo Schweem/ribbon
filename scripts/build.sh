@@ -26,4 +26,5 @@ fi
 
 codesign --force --sign "$SIGN_ID" "$APP" >/dev/null
 
+echo "Signed with: $SIGN_ID"
 echo "Built: $APP"
