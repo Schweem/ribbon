@@ -14,9 +14,10 @@ Inspired by [touchbar-layers](../touchbar-layers/README.md), TouchBar Canvas pro
 ./scripts/run.sh
 
 # Build and install to /Applications (or ~/Applications)
+# Pass --configure-touchbar to ensure macOS Control Strip is enabled for Native/Quit
 ./scripts/install.sh
 
-# Run unit checks
+# Run unit checks (compiled with -swift-version 6)
 ./scripts/test.sh
 ```
 
@@ -76,8 +77,9 @@ Add file-watched or command-polled JSON status/gauge tiles without any external 
 
 ## Architecture & Roadmap
 
-- [SPEC.md](SPEC.md) — Current v1 architecture, config schema, services, and built-in widgets.
-- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Handover spec for the next pass:
-  1. **Dialed Daily Driver** (footgun fixes, gesture polish, lifecycle & signing hygiene)
-  2. **Icon & Brand Cohesion** (menu bar template glyph, Control Strip tray icon, `.icns` app icon)
-  3. **Scriptable Telemetry Widget** (file-watched & command-polled JSON status/gauge tiles for AI usage limits and custom developer telemetry)
+- [SPEC.md](SPEC.md) — Current v1.1 shipped architecture, config schema, services, built-in widgets, and telemetry.
+- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Phase 3 handover spec:
+  1. **Swift 6 Strict Concurrency Enforcement** (`-swift-version 6` in build/test + `PrivateTB` actor isolation)
+  2. **Edge-Case Fixes** (`toggleNative()` from app-rule `native`, `TelemetryWidget` mtime refresh on identical rewrites, shell action stdio/PATH hygiene)
+  3. **Modularization & Repo Hygiene** (extract `ScreenshotOverlayMonitor` from `StateManager`, `.gitignore` + untrack `build/`)
+  4. **Expanded Unit Tests** (`StateManager` priority/rules, `TelemetryWidget` staleness/autoColor, `FileWatcher`, `ConfigStore` recovery)
