@@ -3,6 +3,7 @@
 
 import AppKit
 
+@MainActor
 enum PrivateTB {
     private static let dfr = dlopen("/System/Library/PrivateFrameworks/DFRFoundation.framework/DFRFoundation", RTLD_NOW)
 

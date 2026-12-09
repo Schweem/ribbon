@@ -13,7 +13,7 @@ if [ -d "$ROOT/app/Resources" ]; then
   cp -R "$ROOT/app/Resources/." "$APP/Contents/Resources/"
 fi
 
-swiftc -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" "$ROOT"/app/Sources/*.swift -o "$APP/Contents/MacOS/TouchBarCanvas"
+swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" "$ROOT"/app/Sources/*.swift -o "$APP/Contents/MacOS/TouchBarCanvas"
 
 SIGN_ID="${TBC_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_ID" ]; then
