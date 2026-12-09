@@ -17,6 +17,8 @@ final class ConfigStore {
     private var watcher: FileWatcher?
     private var pendingSaveWork: DispatchWorkItem?
     private var pendingSaveConfig: AppConfig?
+    private var pendingLiveApplyWork: DispatchWorkItem?
+    private var lastLiveApplyTime: CFAbsoluteTime = 0
 
     init(configURL: URL? = nil) {
         if let configURL {
@@ -88,6 +90,8 @@ final class ConfigStore {
         pendingSaveWork?.cancel()
         pendingSaveWork = nil
         pendingSaveConfig = nil
+        pendingLiveApplyWork?.cancel()
+        pendingLiveApplyWork = nil
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -102,6 +106,7 @@ final class ConfigStore {
             currentConfig = updated
             setError(nil)
             setWarning(Self.validateConfig(updated))
+            lastLiveApplyTime = CFAbsoluteTimeGetCurrent()
             onChange?(updated)
             return true
         } catch {
@@ -115,7 +120,27 @@ final class ConfigStore {
     func applyAndScheduleSave(_ updated: AppConfig, debounceMs: Int = 200) {
         currentConfig = updated
         setWarning(Self.validateConfig(updated))
-        onChange?(updated)
+
+        let now = CFAbsoluteTimeGetCurrent()
+        let elapsed = now - lastLiveApplyTime
+        pendingLiveApplyWork?.cancel()
+        pendingLiveApplyWork = nil
+        if elapsed >= 0.06 {
+            lastLiveApplyTime = now
+            onChange?(updated)
+        } else {
+            let remainingMs = max(10, Int(((0.06 - elapsed) * 1000).rounded()))
+            let liveWork = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pendingLiveApplyWork = nil
+                    self.lastLiveApplyTime = CFAbsoluteTimeGetCurrent()
+                    self.onChange?(self.currentConfig)
+                }
+            }
+            pendingLiveApplyWork = liveWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(remainingMs), execute: liveWork)
+        }
 
         pendingSaveConfig = updated
         pendingSaveWork?.cancel()
@@ -130,6 +155,8 @@ final class ConfigStore {
     }
 
     func flushPendingSave() {
+        pendingLiveApplyWork?.cancel()
+        pendingLiveApplyWork = nil
         guard let pending = pendingSaveConfig else { return }
         pendingSaveWork?.cancel()
         pendingSaveWork = nil

@@ -78,7 +78,17 @@ struct WidgetDescriptor: Equatable, Identifiable, Sendable {
     let options: [WidgetOptionSpec]
 }
 
+struct WidgetCategoryGroup: Identifiable, Sendable {
+    let category: WidgetCategory
+    let descriptors: [WidgetDescriptor]
+    var id: WidgetCategory { category }
+}
+
 enum WidgetCatalog {
+    static let grouped: [WidgetCategoryGroup] = WidgetCategory.allCases.compactMap { category in
+        let items = all.filter { $0.category == category }
+        return items.isEmpty ? nil : WidgetCategoryGroup(category: category, descriptors: items)
+    }
     private static let sliderStyleOptions: [WidgetEnumOption] = [
         WidgetEnumOption(value: "expand", label: "Expand"),
         WidgetEnumOption(value: "pill", label: "Scrub Pill"),

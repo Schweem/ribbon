@@ -76,10 +76,28 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     }
 
     func applyConfig(_ newConfig: AppConfig) {
+        let oldState = activeState
+        let oldTheme = config.resolvedTheme
+        let oldIdleDim = config.resolvedIdleDim
+        let oldStateId = activeStateId
+
         self.config = newConfig
         applyShiftConfig(newConfig)
-        self.activeStateId = stateManager.effectiveStateId
-        apply()
+        let nextStateId = stateManager.effectiveStateId
+        self.activeStateId = nextStateId
+        let newState = activeState
+
+        let layoutChanged =
+            oldStateId != nextStateId ||
+            oldState?.isNative != newState?.isNative ||
+            oldState?.resolvedItems != newState?.resolvedItems ||
+            oldTheme != newConfig.resolvedTheme
+
+        if layoutChanged {
+            apply()
+        } else if oldIdleDim != newConfig.resolvedIdleDim {
+            resetIdleDimTimer()
+        }
     }
 
     func presentState(_ stateId: String) {
