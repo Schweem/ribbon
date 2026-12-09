@@ -20,6 +20,8 @@ struct SettingsAppearanceTab: View {
     var body: some View {
         Form {
             Section("Theme") {
+                themeLivePreview
+
                 sliderRow(
                     title: "Pill Height",
                     value: theme.pillHeight ?? ThemeConfig.default.pillHeight ?? 28,
@@ -176,6 +178,74 @@ struct SettingsAppearanceTab: View {
         .formStyle(.grouped)
     }
 
+    private var themeLivePreview: some View {
+        let pillHeight = CGFloat(theme.pillHeight ?? 28)
+        let cornerRadius = CGFloat(theme.cornerRadius ?? 6)
+        let fgAlpha = theme.foregroundAlpha ?? 0.86
+        let bgAlpha = theme.pillBackgroundAlpha ?? 0.13
+        let iconSize = CGFloat(theme.iconSize ?? 16)
+        let minWidth = CGFloat(theme.minButtonWidth ?? 46)
+        let spacing = CGFloat(theme.itemSpacing ?? 6)
+
+        return HStack(spacing: spacing) {
+            previewPill(symbol: "sun.max.fill", label: nil, minWidth: minWidth, height: pillHeight, cornerRadius: cornerRadius, iconSize: iconSize, fgAlpha: fgAlpha, bgAlpha: bgAlpha)
+            previewPill(symbol: "rectangle.3.group", label: nil, minWidth: minWidth, height: pillHeight, cornerRadius: cornerRadius, iconSize: iconSize, fgAlpha: fgAlpha, bgAlpha: bgAlpha)
+            Spacer(minLength: 8)
+            HStack(spacing: 14) {
+                Image(systemName: "backward.fill")
+                Image(systemName: "play.fill")
+                Image(systemName: "forward.fill")
+            }
+            .font(.system(size: min(iconSize, 16), weight: .medium))
+            .foregroundStyle(Color.white.opacity(fgAlpha))
+            .padding(.horizontal, 14)
+            .frame(height: pillHeight)
+            .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(Color.white.opacity(bgAlpha)))
+            Spacer(minLength: 8)
+            previewPill(symbol: "speaker.wave.2.fill", label: nil, minWidth: minWidth, height: pillHeight, cornerRadius: cornerRadius, iconSize: iconSize, fgAlpha: fgAlpha, bgAlpha: bgAlpha)
+            Text("12:34")
+                .font(.system(size: 15, weight: .medium, design: .monospaced))
+                .foregroundStyle(Color.white.opacity(fgAlpha))
+                .padding(.horizontal, 8)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .frame(height: 44)
+        .background(Color.black)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+        )
+    }
+
+    private func previewPill(
+        symbol: String,
+        label: String?,
+        minWidth: CGFloat,
+        height: CGFloat,
+        cornerRadius: CGFloat,
+        iconSize: CGFloat,
+        fgAlpha: Double,
+        bgAlpha: Double
+    ) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: iconSize, weight: .medium))
+            if let label {
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+            }
+        }
+        .foregroundStyle(Color.white.opacity(fgAlpha))
+        .padding(.horizontal, 8)
+        .frame(minWidth: minWidth, minHeight: height, maxHeight: height)
+        .background(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.white.opacity(bgAlpha))
+        )
+    }
+
     private func updateTheme(_ mutate: @escaping (inout ThemeConfig) -> Void) {
         model.commitDebounced { cfg in
             var t = cfg.theme ?? .default
@@ -205,6 +275,7 @@ struct SettingsAppearanceTab: View {
                 .frame(width: 220)
                 Text(display(value))
                     .font(.system(.body, design: .monospaced))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                     .frame(width: 56, alignment: .trailing)
             }

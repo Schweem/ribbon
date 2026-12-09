@@ -18,10 +18,10 @@ struct SettingsLayoutTab: View {
     var body: some View {
         HSplitView {
             stateSidebar
-                .frame(minWidth: 195, idealWidth: 220, maxWidth: 260)
+                .frame(minWidth: 195, idealWidth: 215, maxWidth: 260)
 
             stateEditor
-                .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 540, maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
             ui.idDraft = model.selectedStateId
@@ -46,37 +46,42 @@ struct SettingsLayoutTab: View {
                     }
                 }
             )) { state in
-                HStack(spacing: 6) {
-                    VStack(alignment: .leading, spacing: 2) {
+                let isSelected = state.id == model.selectedStateId
+                let isLive = state.id == model.activeStateId
+                let isDefault = state.id == model.config.defaultState
+
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(isLive ? Color.green : Color.clear)
+                        .frame(width: 7, height: 7)
+                        .help(isLive ? "Currently active on Touch Bar" : "")
+
+                    VStack(alignment: .leading, spacing: 1) {
                         Text(state.name)
                             .fontWeight(.medium)
                             .lineLimit(1)
                         Text(state.id)
                             .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isSelected ? Color.primary.opacity(0.75) : Color.secondary)
                             .lineLimit(1)
                     }
+
                     Spacer(minLength: 4)
-                    VStack(alignment: .trailing, spacing: 2) {
-                        if state.id == model.activeStateId {
-                            statePill("Live", color: .green)
-                        }
-                        if state.id == model.config.defaultState {
-                            statePill("Default", color: .blue)
-                        }
-                        if state.isNative {
-                            statePill("Native", color: .secondary)
-                        }
+
+                    if isDefault {
+                        stateBadge("Default", tint: .blue, isSelected: isSelected)
+                    } else if state.isNative {
+                        stateBadge("Native", tint: .secondary, isSelected: isSelected)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, 3)
                 .tag(state.id)
             }
             .listStyle(.sidebar)
 
             Divider()
 
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Button {
                     addNewState()
                 } label: {
@@ -126,14 +131,16 @@ struct SettingsLayoutTab: View {
         }
     }
 
-    private func statePill(_ text: String, color: Color) -> some View {
+    private func stateBadge(_ text: String, tint: Color, isSelected: Bool) -> some View {
         Text(text)
-            .font(.system(size: 9, weight: .semibold))
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(color.opacity(0.18))
-            .foregroundStyle(color)
-            .clipShape(Capsule())
+            .font(.system(size: 10, weight: .medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                Capsule()
+                    .fill(isSelected ? Color.white.opacity(0.22) : tint.opacity(0.14))
+            )
+            .foregroundStyle(isSelected ? Color.white : tint)
     }
 
     // MARK: - Right Area (State Editor)
@@ -168,10 +175,11 @@ struct SettingsLayoutTab: View {
     }
 
     private func stateHeaderBar(state: StateConfig) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 HStack(spacing: 6) {
-                    Text("Name:")
+                    Text("Name")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                     TextField(
                         "State Name",
@@ -186,16 +194,17 @@ struct SettingsLayoutTab: View {
                         )
                     )
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 160)
+                    .frame(width: 150)
                 }
 
                 HStack(spacing: 6) {
-                    Text("ID:")
+                    Text("ID")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                     TextField("state-id", text: $ui.idDraft)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(width: 130)
+                        .font(.system(.callout, design: .monospaced))
+                        .frame(width: 120)
                         .onSubmit { commitStateIdRename(from: state.id) }
                     if ui.idDraft != state.id {
                         Button("Apply") {
@@ -205,8 +214,23 @@ struct SettingsLayoutTab: View {
                     }
                 }
 
+                Spacer(minLength: 8)
+
+                Button {
+                    model.previewSelectedStateOnBar()
+                } label: {
+                    if model.activeStateId == state.id {
+                        Label("Active on Bar", systemImage: "checkmark.circle.fill")
+                    } else {
+                        Label("Preview on Bar", systemImage: "play.rectangle")
+                    }
+                }
+                .disabled(model.activeStateId == state.id)
+            }
+
+            HStack(spacing: 12) {
                 Toggle(
-                    "Native (Stock)",
+                    "Native (macOS Stock Touch Bar)",
                     isOn: Binding(
                         get: { state.isNative },
                         set: { isNative in
@@ -223,29 +247,20 @@ struct SettingsLayoutTab: View {
                         }
                     )
                 )
+                .controlSize(.small)
+
+                if let idRenameError = ui.idRenameError {
+                    Text(idRenameError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
 
                 Spacer()
-
-                Button {
-                    model.previewSelectedStateOnBar()
-                } label: {
-                    Label(
-                        model.activeStateId == state.id ? "Active on Bar" : "Preview on Bar",
-                        systemImage: "play.rectangle"
-                    )
-                }
-                .disabled(model.activeStateId == state.id)
-            }
-
-            if let idRenameError = ui.idRenameError {
-                Text(idRenameError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.quaternary.opacity(0.25))
+        .background(.quaternary.opacity(0.2))
     }
 
     private func nativeStatePlaceholder(state: StateConfig) -> some View {
@@ -281,16 +296,13 @@ struct SettingsLayoutTab: View {
 
         return HStack(spacing: 8) {
             Menu {
-                ForEach(WidgetCategory.allCases) { category in
-                    let descriptors = WidgetCatalog.all.filter { $0.category == category }
-                    if !descriptors.isEmpty {
-                        Section(category.displayName) {
-                            ForEach(descriptors) { descriptor in
-                                Button {
-                                    insertWidget(descriptor.defaultItem, inState: state.id)
-                                } label: {
-                                    Label(descriptor.displayName, systemImage: descriptor.symbol)
-                                }
+                ForEach(WidgetCatalog.grouped) { group in
+                    Section(group.category.displayName) {
+                        ForEach(group.descriptors) { descriptor in
+                            Button {
+                                insertWidget(descriptor.defaultItem, inState: state.id)
+                            } label: {
+                                Label(descriptor.displayName, systemImage: descriptor.symbol)
                             }
                         }
                     }
@@ -298,6 +310,7 @@ struct SettingsLayoutTab: View {
             } label: {
                 Label("Add Widget", systemImage: "plus")
             }
+            .fixedSize()
 
             Divider()
                 .frame(height: 16)
@@ -350,9 +363,15 @@ struct SettingsLayoutTab: View {
 
             Spacer()
 
-            Text("\(items.count) item\(items.count == 1 ? "" : "s")")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if let idx = selectedIdx, items.indices.contains(idx) {
+                Text("Item \(idx + 1) of \(items.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("\(items.count) item\(items.count == 1 ? "" : "s")")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -374,7 +393,7 @@ struct SettingsLayoutTab: View {
                 Image(systemName: "hand.tap")
                     .font(.title2)
                     .foregroundStyle(.secondary)
-                Text("Select a widget in the Touch Bar preview above, or click + Add Widget.")
+                Text("Select a widget in the Touch Bar preview above, or click Add Widget.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -471,31 +490,35 @@ private struct TouchBarStripPreview: View {
         let spacing = CGFloat(theme.itemSpacing ?? ThemeConfig.default.itemSpacing ?? 6)
         let items = state.resolvedItems
 
-        ScrollView(.horizontal, showsIndicators: true) {
-            HStack(spacing: spacing) {
-                if items.isEmpty {
-                    Text("Empty Layout — Click + Add Widget")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.45))
-                        .padding(.horizontal, 16)
-                } else {
-                    ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                        stripItemView(item: item, isSelected: model.selectedItemIndex == index)
-                            .onTapGesture {
-                                model.selectedItemIndex = index
-                            }
+        GeometryReader { geo in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: spacing) {
+                    if items.isEmpty {
+                        Spacer(minLength: 0)
+                        Text("Empty Layout — Click Add Widget below")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.45))
+                        Spacer(minLength: 0)
+                    } else {
+                        ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                            stripItemView(item: item, isSelected: model.selectedItemIndex == index)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    model.selectedItemIndex = index
+                                }
+                        }
                     }
                 }
+                .padding(.horizontal, 10)
+                .frame(minWidth: geo.size.width, minHeight: 48, alignment: .leading)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(minWidth: 500, minHeight: 46, alignment: .leading)
         }
+        .frame(height: 48)
         .background(Color.black)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
         )
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -511,20 +534,27 @@ private struct TouchBarStripPreview: View {
         if item.type == "flexibleSpace" {
             HStack(spacing: 4) {
                 Image(systemName: "arrow.left.and.right")
-                    .font(.caption2)
+                    .font(.system(size: 10))
                 Text("Flex")
-                    .font(.caption2)
+                    .font(.system(size: 10))
             }
-            .foregroundStyle(.white.opacity(0.55))
-            .frame(minWidth: 44, maxWidth: 68, minHeight: pillHeight, maxHeight: pillHeight)
+            .foregroundStyle(isSelected ? Color.accentColor : Color.white.opacity(0.45))
+            .frame(minWidth: 38, maxWidth: .infinity, minHeight: pillHeight, maxHeight: pillHeight)
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .foregroundStyle(isSelected ? Color.teal : Color.white.opacity(0.28))
+                    .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor : Color.white.opacity(0.24),
+                        style: StrokeStyle(lineWidth: isSelected ? 1.5 : 1, dash: [3, 3])
+                    )
             )
         } else if item.type == "spacer" {
-            let w = CGFloat(max(12, min(80, item.width ?? item.optionDouble("width") ?? 12)))
-            Text("\(Int(item.width ?? item.optionDouble("width") ?? 12))")
+            let rawW = item.width ?? item.optionDouble("width") ?? 12
+            let w = CGFloat(max(16, min(72, rawW)))
+            Text("\(Int(rawW))")
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.5))
                 .frame(width: w, height: pillHeight)
@@ -534,19 +564,73 @@ private struct TouchBarStripPreview: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .stroke(isSelected ? Color.teal : Color.white.opacity(0.18), lineWidth: isSelected ? 2 : 1)
+                        .strokeBorder(isSelected ? Color.accentColor : Color.white.opacity(0.18), lineWidth: isSelected ? 2 : 1)
                 )
         } else {
             let fgColor = NSColor.fromConfig(item.color).map(Color.init(nsColor:)) ?? Color.white.opacity(fgAlpha)
             let bgColor = NSColor.fromConfig(item.background).map(Color.init(nsColor:)) ?? Color.white.opacity(bgAlpha)
+            let explicitWidth = item.width.map { CGFloat(max(28, min(190, $0))) }
+
+            stripItemContent(item: item, fgColor: fgColor)
+                .padding(.horizontal, 10)
+                .frame(
+                    minWidth: explicitWidth ?? CGFloat(theme.minButtonWidth ?? 46),
+                    maxWidth: explicitWidth,
+                    minHeight: pillHeight,
+                    maxHeight: pillHeight
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(bgColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
+                )
+        }
+    }
+
+    @ViewBuilder
+    private func stripItemContent(item: ItemConfig, fgColor: Color) -> some View {
+        let iconSize = CGFloat(min(17, max(11, item.optionDouble("iconSize") ?? theme.iconSize ?? 14)))
+
+        if item.type == "media" && (item.optionString("style") ?? "grouped") != "compact" {
+            HStack(spacing: 12) {
+                Image(systemName: "backward.fill")
+                Image(systemName: "play.fill")
+                Image(systemName: "forward.fill")
+            }
+            .font(.system(size: min(iconSize, 13), weight: .medium))
+            .foregroundStyle(fgColor)
+        } else if ["brightness", "kbBrightness", "volume"].contains(item.type),
+                  item.optionString("style") == "bar" {
+            HStack(spacing: 6) {
+                if let symbol = WidgetCatalog.displaySymbol(for: item) {
+                    Image(systemName: symbol)
+                        .font(.system(size: min(iconSize, 13), weight: .medium))
+                }
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.2))
+                        .frame(width: 44, height: 4)
+                    Capsule()
+                        .fill(fgColor)
+                        .frame(width: 28, height: 4)
+                }
+                if item.optionBool("showPercent") == true {
+                    Text("65%")
+                        .font(.system(size: 10, design: .monospaced))
+                }
+            }
+            .foregroundStyle(fgColor)
+        } else {
             let symbol = WidgetCatalog.displaySymbol(for: item)
             let title = WidgetCatalog.displayTitle(for: item)
-            let explicitWidth = item.width.map { CGFloat(max(24, min(200, $0))) }
 
             HStack(spacing: 5) {
                 if let symbol, !symbol.isEmpty {
                     Image(systemName: symbol)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: min(iconSize, 14), weight: .medium))
                 }
                 if !title.isEmpty {
                     Text(title)
@@ -555,16 +639,6 @@ private struct TouchBarStripPreview: View {
                 }
             }
             .foregroundStyle(fgColor)
-            .padding(.horizontal, 10)
-            .frame(minWidth: explicitWidth ?? CGFloat(theme.minButtonWidth ?? 46), maxWidth: explicitWidth, minHeight: pillHeight, maxHeight: pillHeight)
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(bgColor)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(isSelected ? Color.teal : Color.clear, lineWidth: 2)
-            )
         }
     }
 }
@@ -748,11 +822,13 @@ private struct WidgetItemInspector: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear {
-            syncRawJSONFromItem()
+        .onChange(of: ui.showRawJSON) { _, isExpanded in
+            if isExpanded {
+                syncRawJSONFromItem()
+            }
         }
         .onChange(of: item.options) { _, _ in
-            if !ui.showRawJSON {
+            if ui.showRawJSON {
                 syncRawJSONFromItem()
             }
         }
@@ -1001,10 +1077,7 @@ private struct ColorSpecField: View {
     var body: some View {
         LabeledContent(title) {
             HStack(spacing: 8) {
-                Circle()
-                    .fill(previewColor)
-                    .frame(width: 14, height: 14)
-                    .overlay(Circle().stroke(.secondary.opacity(0.4), lineWidth: 1))
+                swatchView
 
                 TextField(
                     "Default or #RRGGBB",
@@ -1014,8 +1087,8 @@ private struct ColorSpecField: View {
                     )
                 )
                 .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .frame(width: 140)
+                .font(.system(.callout, design: .monospaced))
+                .frame(width: 145)
 
                 Menu("Presets") {
                     ForEach(Self.presets, id: \.value) { preset in
@@ -1024,16 +1097,31 @@ private struct ColorSpecField: View {
                         }
                     }
                 }
-                .frame(width: 90)
+                .fixedSize()
             }
         }
     }
 
-    private var previewColor: Color {
+    @ViewBuilder
+    private var swatchView: some View {
         if let ns = NSColor.fromConfig(value) {
-            return Color(nsColor: ns)
+            Circle()
+                .fill(Color(nsColor: ns))
+                .frame(width: 14, height: 14)
+                .overlay(Circle().stroke(.secondary.opacity(0.45), lineWidth: 1))
+        } else {
+            ZStack {
+                Circle()
+                    .fill(.quaternary)
+                    .frame(width: 14, height: 14)
+                Rectangle()
+                    .fill(.secondary.opacity(0.6))
+                    .frame(width: 12, height: 1)
+                    .rotationEffect(.degrees(-45))
+            }
+            .overlay(Circle().stroke(.secondary.opacity(0.35), lineWidth: 1))
+            .help("Theme Default")
         }
-        return Color.clear
     }
 }
 
@@ -1226,7 +1314,7 @@ private struct ActionEditorView: View {
                     )
                 )
                 .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
+                .font(.system(.callout, design: .monospaced))
                 .frame(maxWidth: 260)
             }
 

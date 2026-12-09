@@ -4,8 +4,28 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
+private final class TriggersTabState: ObservableObject {
+    @Published var runningApps: [(pid: pid_t, name: String, bundleId: String?)] = []
+
+    func refreshRunningApps() {
+        let selfBundle = Bundle.main.bundleIdentifier
+        runningApps = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && $0.bundleIdentifier != selfBundle }
+            .map { app in
+                (
+                    pid: app.processIdentifier,
+                    name: app.localizedName ?? app.bundleIdentifier ?? "App",
+                    bundleId: app.bundleIdentifier
+                )
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+}
+
 struct SettingsTriggersTab: View {
     @ObservedObject var model: SettingsModel
+    @StateObject private var ui = TriggersTabState()
 
     private var appRules: [AppRuleConfig] {
         model.config.triggers?.appRules ?? []
@@ -29,33 +49,52 @@ struct SettingsTriggersTab: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 } else {
+                    HStack(spacing: 8) {
+                        Text("#")
+                            .frame(width: 24, alignment: .trailing)
+                        Text("Bundle ID")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("App Name")
+                            .frame(width: 150, alignment: .leading)
+                        Text("Target State")
+                            .frame(width: 140, alignment: .leading)
+                        Spacer()
+                            .frame(width: 72)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                     ForEach(Array(appRules.enumerated()), id: \.offset) { index, rule in
                         appRuleRow(index: index, rule: rule)
                     }
                 }
 
                 HStack(spacing: 10) {
-                    Menu("+ Add Running App") {
-                        let apps = runningRegularApps()
-                        if apps.isEmpty {
+                    Menu("Add Running App") {
+                        if ui.runningApps.isEmpty {
                             Text("No regular apps found")
                         } else {
-                            ForEach(apps, id: \.processIdentifier) { app in
-                                Button(app.localizedName ?? app.bundleIdentifier ?? "App") {
+                            ForEach(ui.runningApps, id: \.pid) { app in
+                                Button(app.name) {
                                     addAppRule(
-                                        bundleId: app.bundleIdentifier,
-                                        appName: app.bundleIdentifier == nil ? app.localizedName : nil
+                                        bundleId: app.bundleId,
+                                        appName: app.bundleId == nil ? app.name : nil
                                     )
                                 }
                             }
                         }
+                        Divider()
+                        Button("Refresh App List") {
+                            ui.refreshRunningApps()
+                        }
                     }
+                    .fixedSize()
 
                     Button("Choose App…") {
                         chooseAppRule()
                     }
 
-                    Button("+ Custom Rule") {
+                    Button("Add Custom Rule") {
                         addAppRule(bundleId: "", appName: nil)
                     }
 
@@ -82,7 +121,7 @@ struct SettingsTriggersTab: View {
                 }
 
                 HStack {
-                    Button("+ Add Modifier Peek") {
+                    Button("Add Modifier Peek") {
                         let target = model.config.states.first(where: { $0.id != model.config.defaultState })?.id
                             ?? model.config.defaultState
                         model.commitImmediate { cfg in
@@ -105,17 +144,20 @@ struct SettingsTriggersTab: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            ui.refreshRunningApps()
+        }
     }
 
     private func appRuleRow(index: Int, rule: AppRuleConfig) -> some View {
         HStack(spacing: 8) {
-            Text("#\(index + 1)")
+            Text("\(index + 1)")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(width: 24, alignment: .trailing)
 
             TextField(
-                "Bundle ID (e.g. com.apple.dt.Xcode)",
+                "e.g. com.apple.dt.Xcode",
                 text: Binding(
                     get: { rule.bundleId ?? "" },
                     set: { val in
@@ -124,10 +166,10 @@ struct SettingsTriggersTab: View {
                 )
             )
             .textFieldStyle(.roundedBorder)
-            .font(.system(.body, design: .monospaced))
+            .font(.system(.callout, design: .monospaced))
 
             TextField(
-                "App Name (optional)",
+                "Optional",
                 text: Binding(
                     get: { rule.appName ?? "" },
                     set: { val in
@@ -154,31 +196,34 @@ struct SettingsTriggersTab: View {
             .labelsHidden()
             .frame(width: 140)
 
-            Button {
-                moveAppRule(from: index, to: index - 1)
-            } label: {
-                Image(systemName: "arrow.up")
-            }
-            .buttonStyle(.borderless)
-            .disabled(index == 0)
-            .help("Move Up")
+            HStack(spacing: 4) {
+                Button {
+                    moveAppRule(from: index, to: index - 1)
+                } label: {
+                    Image(systemName: "arrow.up")
+                }
+                .buttonStyle(.borderless)
+                .disabled(index == 0)
+                .help("Move Up")
 
-            Button {
-                moveAppRule(from: index, to: index + 1)
-            } label: {
-                Image(systemName: "arrow.down")
-            }
-            .buttonStyle(.borderless)
-            .disabled(index >= appRules.count - 1)
-            .help("Move Down")
+                Button {
+                    moveAppRule(from: index, to: index + 1)
+                } label: {
+                    Image(systemName: "arrow.down")
+                }
+                .buttonStyle(.borderless)
+                .disabled(index >= appRules.count - 1)
+                .help("Move Down")
 
-            Button(role: .destructive) {
-                deleteAppRule(at: index)
-            } label: {
-                Image(systemName: "trash")
+                Button(role: .destructive) {
+                    deleteAppRule(at: index)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+                .help("Delete Rule")
             }
-            .buttonStyle(.borderless)
-            .help("Delete Rule")
+            .frame(width: 72, alignment: .trailing)
         }
     }
 
@@ -231,16 +276,6 @@ struct SettingsTriggersTab: View {
             .buttonStyle(.borderless)
             .help("Delete Modifier Peek")
         }
-    }
-
-    private func runningRegularApps() -> [NSRunningApplication] {
-        let selfBundle = Bundle.main.bundleIdentifier
-        return NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && $0.bundleIdentifier != selfBundle }
-            .sorted {
-                ($0.localizedName ?? $0.bundleIdentifier ?? "")
-                    .localizedCaseInsensitiveCompare($1.localizedName ?? $1.bundleIdentifier ?? "") == .orderedAscending
-            }
     }
 
     private func chooseAppRule() {

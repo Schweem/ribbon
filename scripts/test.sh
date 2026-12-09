@@ -462,6 +462,11 @@ struct TestMain {
         // 12. LaunchAtLogin & SystemDiagnostics smoke test
         _ = LaunchAtLogin.status
         _ = SystemDiagnostics.controlStripMode
+        _ = SystemDiagnostics.isAdHocSigned
+        assert(SystemDiagnostics.isControlStripVisible(for: "appWithControlStrip"), "appWithControlStrip is visible")
+        assert(SystemDiagnostics.isControlStripVisible(for: "fullControlStrip"), "fullControlStrip is visible")
+        assert(!SystemDiagnostics.isControlStripVisible(for: "app"), "app mode hides control strip")
+        assert(!WidgetCatalog.grouped.isEmpty, "WidgetCatalog.grouped is populated")
 
         print("All TouchBar Canvas unit checks passed.")
     }
