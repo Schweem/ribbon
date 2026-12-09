@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusMenu = NSMenu()
     private var signalSources: [DispatchSourceSignal] = []
     private var didStart = false
+    private var didTeardown = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
@@ -71,9 +72,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        guard didStart else { return }
+        teardownAndFlush()
+    }
+
+    private func teardownAndFlush() {
+        guard didStart, !didTeardown else { return }
+        didTeardown = true
         stateManager.teardown()
         host.teardown()
+        CATransaction.flush()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.20))
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -230,8 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for sig in [SIGTERM, SIGINT] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            source.setEventHandler {
+            source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
+                    self?.teardownAndFlush()
                     NSApp.terminate(nil)
                 }
             }

@@ -114,16 +114,11 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         idleDimTimer?.invalidate()
         idleDimTimer = nil
         unmountAll()
-        clearContentStack()
         if let bar {
             PrivateTB.dismiss(bar)
             self.bar = nil
         }
-        if let trayItem {
-            PrivateTB.removeTrayItem(trayItem)
-            self.trayItem = nil
-        }
-        PrivateTB.setControlStripPresence(Self.trayId, false)
+        clearContentStack()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
