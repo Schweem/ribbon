@@ -115,10 +115,21 @@ final class ActionRunner {
     }
 
     private static func runShell(_ command: String) {
-        DispatchQueue.global(qos: .userInitiated).async {
+        var env = ProcessInfo.processInfo.environment
+        let currentPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        let components = currentPath.split(separator: ":").map(String.init)
+        let extra = ["/opt/homebrew/bin", "/usr/local/bin"].filter { !components.contains($0) }
+        if !extra.isEmpty {
+            env["PATH"] = (extra + [currentPath]).joined(separator: ":")
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [env] in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/zsh")
             process.arguments = ["-lc", command]
+            process.environment = env
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
             do {
                 try process.run()
             } catch {

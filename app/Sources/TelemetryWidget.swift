@@ -88,7 +88,7 @@ final class TelemetryWidget: TouchBarWidget {
     // File-watch state
     private var fileWatcher: FileWatcher?
     private var lastRawBytes: Data?
-    private var lastFileMtime: TimeInterval?
+    private(set) var lastFileMtime: TimeInterval?
 
     // Command-poll state
     private var pollTimer: Timer?
@@ -100,7 +100,7 @@ final class TelemetryWidget: TouchBarWidget {
     // Payload state
     private var lastPayload: TelemetryPayload?
     private var lastPayloadReceivedAt: TimeInterval?
-    private var lastRenderedStale: Bool?
+    private(set) var lastRenderedStale: Bool?
 
     init(item: ItemConfig, context: WidgetContext) {
         self.context = context
@@ -210,7 +210,7 @@ final class TelemetryWidget: TouchBarWidget {
 
     // MARK: - File Reading
 
-    private func readFile(at url: URL, force: Bool) {
+    func readFile(at url: URL, force: Bool) {
         guard isMounted else { return }
         guard let data = try? Data(contentsOf: url) else {
             if lastPayload == nil {
@@ -219,13 +219,16 @@ final class TelemetryWidget: TouchBarWidget {
             return
         }
 
-        if !force, let lastRawBytes, lastRawBytes == data {
-            return
-        }
-
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
            let mtime = attrs[.modificationDate] as? Date {
             lastFileMtime = mtime.timeIntervalSince1970
+        }
+
+        if !force, let lastRawBytes, lastRawBytes == data {
+            if let payload = lastPayload, isStale(payload) != lastRenderedStale {
+                renderPayload(payload)
+            }
+            return
         }
 
         do {
@@ -360,19 +363,42 @@ final class TelemetryWidget: TouchBarWidget {
     }
 
     private func isStale(_ payload: TelemetryPayload) -> Bool {
+        let isFileMode: Bool
+        if case .file = mode {
+            isFileMode = true
+        } else {
+            isFileMode = false
+        }
+        return Self.isStale(
+            payload: payload,
+            isFileMode: isFileMode,
+            fileMtime: lastFileMtime,
+            receivedAt: lastPayloadReceivedAt,
+            staleAfterOption: staleAfterOption
+        )
+    }
+
+    static func isStale(
+        payload: TelemetryPayload,
+        isFileMode: Bool,
+        fileMtime: TimeInterval?,
+        receivedAt: TimeInterval?,
+        staleAfterOption: TimeInterval?,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) -> Bool {
         guard let threshold = payload.staleAfterSeconds ?? staleAfterOption, threshold > 0 else {
             return false
         }
         let timestamp: TimeInterval?
         if let updatedAt = payload.updatedAt {
             timestamp = updatedAt
-        } else if case .file = mode {
-            timestamp = lastFileMtime
+        } else if isFileMode {
+            timestamp = fileMtime
         } else {
-            timestamp = lastPayloadReceivedAt
+            timestamp = receivedAt
         }
         guard let ts = timestamp else { return false }
-        return (Date().timeIntervalSince1970 - ts) > threshold
+        return (now - ts) > threshold
     }
 
     // MARK: - Rendering
@@ -499,13 +525,18 @@ final class TelemetryWidget: TouchBarWidget {
         return tf
     }
 
-    private func resolveColor(_ spec: String?, progress: Double?) -> NSColor? {
+    func resolveColor(_ spec: String?, progress: Double?) -> NSColor? {
         if let explicit = NSColor.fromConfig(spec) {
             return explicit
         }
-        guard let progress, let mode = autoColorMode else {
+        guard let progress else {
             return nil
         }
+        return Self.resolveAutoColor(progress: progress, mode: autoColorMode)
+    }
+
+    static func resolveAutoColor(progress: Double, mode: String?) -> NSColor? {
+        guard let mode else { return nil }
         let clamped = max(0, min(1, progress))
         switch mode {
         case "remaining":
