@@ -19,7 +19,19 @@ struct TestMain {
         }
     }
 
+    static func spinMainRunLoop(maxSeconds: TimeInterval, until condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(maxSeconds)
+        while !condition() && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+    }
+
     static func main() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("tbc-tests-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
         let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TBC_ROOT"]!)
         let defaultConfigURL = root.appendingPathComponent("config/default-config.json")
         let data = try Data(contentsOf: defaultConfigURL)
@@ -39,20 +51,68 @@ struct TestMain {
             pixelShift: nil,
             idleDim: nil,
             theme: nil,
-            triggers: nil,
+            triggers: TriggersConfig(
+                appRules: [AppRuleConfig(bundleId: "com.example.App", appName: nil, state: "noSuchRuleState")],
+                modifierPeeks: [
+                    ModifierPeekConfig(modifier: "hyper", state: "noSuchPeekState")
+                ]
+            ),
             states: [
                 StateConfig(id: "dup", name: "A"),
                 StateConfig(id: "dup", name: "B", items: [
                     ItemConfig(type: "stateButton", options: ["target": .string("ghost")]),
                     ItemConfig(type: "button", onTap: ActionConfig(action: "keystroke", keyCode: -1)),
+                    ItemConfig(type: "button", onTap: ActionConfig(action: "switchState", state: "phantom")),
+                    ItemConfig(type: "button", onLongPress: ActionConfig(action: "keystroke", keyCode: 70000)),
                 ]),
             ]
         )
         let warning = ConfigStore.validateConfig(invalidCfg) ?? ""
         assert(warning.contains("duplicate state id 'dup'"), "flags duplicate state id")
         assert(warning.contains("defaultState 'missing'"), "flags missing defaultState")
+        assert(warning.contains("appRule references unknown state 'noSuchRuleState'"), "flags unknown appRule state")
+        assert(warning.contains("modifierPeek references unknown state 'noSuchPeekState'"), "flags unknown modifierPeek state")
+        assert(warning.contains("unknown modifier 'hyper'"), "flags unrecognized modifier name")
         assert(warning.contains("unknown state 'ghost'"), "flags unknown stateButton target")
+        assert(warning.contains("targets unknown state 'phantom'"), "flags unknown switchState target")
         assert(warning.contains("invalid keyCode -1"), "flags negative keyCode")
+        assert(warning.contains("invalid keyCode 70000"), "flags out-of-range keyCode")
+
+        // ConfigStore hot-reload resilience
+        let configFile = tempDir.appendingPathComponent("config.json")
+        let validJSON1 = """
+        {
+          "version": 1,
+          "defaultState": "main",
+          "states": [
+            { "id": "main", "name": "Main", "items": [] }
+          ]
+        }
+        """.data(using: .utf8)!
+        try validJSON1.write(to: configFile, options: .atomic)
+        let store = ConfigStore(configURL: configFile)
+        store.reload(force: true)
+        assert(store.lastError == nil, "valid config loads with nil error")
+        assert(store.currentConfig.defaultState == "main", "currentConfig has main")
+
+        try "{ invalid json".data(using: .utf8)!.write(to: configFile, options: .atomic)
+        store.reload(force: true)
+        assert(store.lastError != nil, "malformed JSON sets lastError")
+        assert(store.currentConfig.defaultState == "main", "malformed JSON preserves previous valid config")
+
+        let validJSON2 = """
+        {
+          "version": 1,
+          "defaultState": "alt",
+          "states": [
+            { "id": "alt", "name": "Alt", "items": [] }
+          ]
+        }
+        """.data(using: .utf8)!
+        try validJSON2.write(to: configFile, options: .atomic)
+        store.reload(force: true)
+        assert(store.lastError == nil, "valid JSON clears lastError")
+        assert(store.currentConfig.defaultState == "alt", "valid JSON updates currentConfig")
 
         // 2. Per-app native rule toggle
         let safari = "com.apple.Safari"
@@ -68,8 +128,104 @@ struct TestMain {
         assert(NSColor.fromConfig("teal") != nil, "named color parses")
         assert(NSColor.fromConfig("invalid") == nil, "invalid color returns nil")
 
-        // 4. Real TelemetryPayload decoding
-        let sample = """
+        // 4. StateManager 5-layer priority stack & triggers
+        let priorityCfg = AppConfig(
+            version: 1,
+            defaultState: "main",
+            manualOverrideMode: .untilAppChange,
+            pixelShift: nil,
+            idleDim: nil,
+            theme: nil,
+            triggers: TriggersConfig(
+                appRules: [
+                    AppRuleConfig(bundleId: "com.apple.dt.Xcode", appName: nil, state: "native"),
+                    AppRuleConfig(bundleId: "com.jetbrains.*", appName: nil, state: "ide"),
+                    AppRuleConfig(bundleId: nil, appName: "Notes", state: "notesState"),
+                ],
+                modifierPeeks: [
+                    ModifierPeekConfig(modifier: "option", state: "controls")
+                ]
+            ),
+            states: [
+                StateConfig(id: "main", name: "Main", items: []),
+                StateConfig(id: "controls", name: "Controls", items: []),
+                StateConfig(id: "ide", name: "IDE", items: []),
+                StateConfig(id: "notesState", name: "Notes", items: []),
+                StateConfig(id: "native", name: "Native", native: true),
+            ]
+        )
+
+        let sm = StateManager(config: priorityCfg)
+        assert(sm.effectiveStateId == "main", "starts on defaultState")
+
+        // Exact, wildcard prefix, and case-insensitive appName matching
+        sm.handleAppFocus(bundleId: "com.jetbrains.goland", appName: "GoLand", isAppChange: true)
+        assert(sm.effectiveStateId == "ide", "wildcard bundleId matches com.jetbrains.*")
+        sm.handleAppFocus(bundleId: "com.apple.Safari", appName: "Safari", isAppChange: true)
+        assert(sm.effectiveStateId == "main", "non-matching bundleId falls back to defaultState")
+        sm.handleAppFocus(bundleId: "com.apple.Notes", appName: "nOtEs", isAppChange: true)
+        assert(sm.effectiveStateId == "notesState", "case-insensitive appName matches")
+
+        // untilAppChange clears on other app change, does not clear on self
+        sm.selectManual("controls")
+        assert(sm.effectiveStateId == "controls", "manual override applied")
+        let selfBid = Bundle.main.bundleIdentifier
+        sm.handleAppFocus(bundleId: selfBid, appName: "Self", isAppChange: true)
+        assert(sm.effectiveStateId == "controls", "manual override preserved when app is self")
+        sm.handleAppFocus(bundleId: "com.apple.Safari", appName: "Safari", isAppChange: true)
+        assert(sm.effectiveStateId == "main", "untilAppChange clears manual override on app switch")
+
+        // sticky mode persists across app switches until clearManual()
+        let stickyCfg = AppConfig(
+            version: 1,
+            defaultState: "main",
+            manualOverrideMode: .sticky,
+            pixelShift: nil,
+            idleDim: nil,
+            theme: nil,
+            triggers: priorityCfg.triggers,
+            states: priorityCfg.states
+        )
+        let stickySM = StateManager(config: stickyCfg)
+        stickySM.selectManual("controls")
+        stickySM.handleAppFocus(bundleId: "com.jetbrains.goland", appName: "GoLand", isAppChange: true)
+        assert(stickySM.effectiveStateId == "controls", "sticky manual override persists across app switch")
+        stickySM.clearManual()
+        assert(stickySM.effectiveStateId == "ide", "clearManual reveals underlying appRule")
+
+        // toggleNative() fix when entered via appRule with previousCustomStateId == nil
+        let xcodeSM = StateManager(config: priorityCfg)
+        xcodeSM.handleAppFocus(bundleId: "com.apple.dt.Xcode", appName: "Xcode", isAppChange: true)
+        assert(xcodeSM.effectiveStateId == "native", "Xcode appRule enters native state")
+        xcodeSM.toggleNative()
+        assert(xcodeSM.effectiveStateId == "main", "toggleNative escapes appRule native state to main")
+        xcodeSM.toggleNative()
+        assert(xcodeSM.effectiveStateId == "native", "toggleNative returns to native state")
+
+        // 5-layer priority: systemOverlay > peek > manual > appRule > default
+        sm.handleAppFocus(bundleId: "com.jetbrains.goland", appName: "GoLand", isAppChange: true)
+        assert(sm.effectiveStateId == "ide", "layer 4: appRule")
+        sm.selectManual("main")
+        assert(sm.effectiveStateId == "main", "layer 3: manual overrides appRule")
+        sm.setPeekState("controls")
+        assert(sm.effectiveStateId == "controls", "layer 2: peek overrides manual")
+        sm.setSystemOverlayActive(true)
+        assert(sm.effectiveStateId == "native", "layer 1: systemOverlay overrides peek & manual")
+        sm.setSystemOverlayActive(false)
+        assert(sm.effectiveStateId == "controls", "deactivating systemOverlay restores peek")
+        sm.setPeekState(nil)
+        assert(sm.effectiveStateId == "main", "clearing peek restores manual")
+        sm.clearManual()
+        assert(sm.effectiveStateId == "ide", "clearing manual restores appRule")
+
+        // 5. TelemetryWidget decoding, staleness, autoColor & identical-bytes rewrite
+        let singleSample = """
+        { "label": "Disk", "value": "120G", "progress": 0.45, "color": "teal" }
+        """.data(using: .utf8)!
+        let singlePayload = try JSONDecoder().decode(TelemetryPayload.self, from: singleSample)
+        assert(singlePayload.label == "Disk" && singlePayload.progress == 0.45, "single telemetry payload decoded")
+
+        let multiSample = """
         {
           "symbol": "sparkles",
           "title": "Claude",
@@ -80,30 +236,115 @@ struct TestMain {
           ]
         }
         """.data(using: .utf8)!
-        let payload = try JSONDecoder().decode(TelemetryPayload.self, from: sample)
-        assert(payload.segments?.count == 1, "telemetry segments decoded")
-        assert(payload.segments?.first?.progress == 0.83, "telemetry progress decoded")
+        let multiPayload = try JSONDecoder().decode(TelemetryPayload.self, from: multiSample)
+        assert(multiPayload.segments?.count == 1, "telemetry segments decoded")
+        assert(multiPayload.segments?.first?.progress == 0.83, "telemetry progress decoded")
 
-        // 5. StateManager manual override & toggleNative
-        let sm = StateManager(config: cfg)
-        assert(sm.effectiveStateId == "main", "starts on defaultState")
-        sm.selectManual("controls")
-        assert(sm.effectiveStateId == "controls", "manual state applied")
-        assert(sm.hasManualOverride, "hasManualOverride is true")
-        sm.toggleNative()
-        assert(sm.effectiveStateId == "native", "toggleNative switches to native")
-        sm.toggleNative()
-        assert(sm.effectiveStateId == "controls", "toggleNative restores previous custom state")
-        sm.clearManual()
-        assert(sm.effectiveStateId == "main", "clearManual returns to default")
+        // Staleness pure helper checks
+        assert(!TelemetryWidget.isStale(
+            payload: multiPayload, isFileMode: true, fileMtime: 100, receivedAt: 100,
+            staleAfterOption: 60, now: 1765309100
+        ), "fresh via updatedAt")
+        assert(TelemetryWidget.isStale(
+            payload: multiPayload, isFileMode: true, fileMtime: 1765309999, receivedAt: 1765309999,
+            staleAfterOption: 60, now: 1765309901
+        ), "stale via updatedAt overriding option and fileMtime")
+        assert(TelemetryWidget.isStale(
+            payload: singlePayload, isFileMode: true, fileMtime: 1000, receivedAt: 1090,
+            staleAfterOption: 60, now: 1070
+        ), "stale via fileMtime fallback when updatedAt omitted")
+        assert(!TelemetryWidget.isStale(
+            payload: singlePayload, isFileMode: true, fileMtime: 1000, receivedAt: 1000,
+            staleAfterOption: nil, now: 999999
+        ), "never stale when no threshold configured")
 
-        // 6. PixelShifter offset reset & configure
+        // Identical-bytes rewrite regression test on file-mode TelemetryWidget
+        let telemetryURL = tempDir.appendingPathComponent("telemetry.json")
+        let identicalBytes = """
+        { "label": "AI", "value": "83%", "progress": 0.83 }
+        """.data(using: .utf8)!
+        try identicalBytes.write(to: telemetryURL, options: .atomic)
+        let oldDate = Date().addingTimeInterval(-30)
+        try fm.setAttributes([.modificationDate: oldDate], ofItemAtPath: telemetryURL.path)
+
+        let actions = ActionRunner()
+        let host = TouchBarHost(configStore: store, stateManager: sm, actions: actions)
+        let ctx = WidgetContext(
+            host: host,
+            stateManager: sm,
+            configStore: store,
+            actions: actions,
+            volume: VolumeService(),
+            brightness: BrightnessService(),
+            kbBrightness: KeyboardBrightnessService(),
+            theme: ResolvedTheme(.default)
+        )
+        let telemetryItem = ItemConfig(
+            type: "telemetry",
+            color: nil,
+            options: [
+                "source": .string("file"),
+                "path": .string(telemetryURL.path),
+                "staleAfterSeconds": .number(5),
+                "autoColor": .string("remaining"),
+            ]
+        )
+        let widget = TelemetryWidget(item: telemetryItem, context: ctx)
+        widget.mount()
+        assert(widget.lastRenderedStale == true, "initially stale when file mtime is 30s old")
+
+        let freshDate = Date()
+        try identicalBytes.write(to: telemetryURL, options: .atomic)
+        try fm.setAttributes([.modificationDate: freshDate], ofItemAtPath: telemetryURL.path)
+        widget.readFile(at: telemetryURL, force: false)
+        assert(widget.lastRenderedStale == false, "identical-bytes rewrite clears stale state immediately")
+        widget.unmount()
+
+        // autoColor thresholds & explicit color override
+        assert(TelemetryWidget.resolveAutoColor(progress: 0.75, mode: "remaining") == .systemGreen, "remaining >0.6 green")
+        assert(TelemetryWidget.resolveAutoColor(progress: 0.45, mode: "remaining") == .systemYellow, "remaining 0.3..0.6 yellow")
+        assert(TelemetryWidget.resolveAutoColor(progress: 0.20, mode: "remaining") == .systemOrange, "remaining 0.1..<0.3 orange")
+        assert(TelemetryWidget.resolveAutoColor(progress: 0.05, mode: "remaining") == .systemRed, "remaining <0.1 red")
+
+        assert(TelemetryWidget.resolveAutoColor(progress: 0.20, mode: "used") == .systemGreen, "used <0.4 green")
+        assert(TelemetryWidget.resolveAutoColor(progress: 0.55, mode: "used") == .systemYellow, "used 0.4..0.7 yellow")
+        assert(TelemetryWidget.resolveAutoColor(progress: 0.80, mode: "used") == .systemOrange, "used 0.7..0.9 orange")
+        assert(TelemetryWidget.resolveAutoColor(progress: 0.95, mode: "used") == .systemRed, "used >=0.9 red")
+
+        let explicitColor = widget.resolveColor("#123456", progress: 0.05)
+        assert(explicitColor != nil && explicitColor != NSColor.systemRed, "explicit color overrides autoColor")
+
+        // 6. FileWatcher integration test (atomic replace + stop)
+        let watchFile = tempDir.appendingPathComponent("watched.json")
+        try "initial".data(using: .utf8)!.write(to: watchFile, options: .atomic)
+        var watchHits = 0
+        let watcher = FileWatcher(url: watchFile, debounceMs: 50) {
+            watchHits += 1
+        }
+        watcher.start()
+        assert(watcher.isWatching, "FileWatcher is watching")
+
+        let stagingFile = tempDir.appendingPathComponent("watched.tmp")
+        try "updated-1".data(using: .utf8)!.write(to: stagingFile, options: .atomic)
+        _ = try fm.replaceItemAt(watchFile, withItemAt: stagingFile)
+
+        spinMainRunLoop(maxSeconds: 0.4) { watchHits > 0 }
+        assert(watchHits >= 1, "FileWatcher fires after atomic replace")
+
+        let hitsBeforeStop = watchHits
+        watcher.stop()
+        assert(!watcher.isWatching, "FileWatcher stops watching")
+        try "updated-2".data(using: .utf8)!.write(to: watchFile, options: .atomic)
+        spinMainRunLoop(maxSeconds: 0.15) { false }
+        assert(watchHits == hitsBeforeStop, "FileWatcher fires no callbacks after stop()")
+
+        // 7. PixelShifter offset reset & configure
         let shifter = PixelShifter(enabled: true, interval: 90)
         shifter.configure(enabled: false, interval: 60)
         assert(!shifter.isEnabled, "shifter disabled")
         assert(shifter.currentOffset == .zero, "offset resets to zero when disabled")
 
-        // 7. Stepped fallback accumulator (sub-step delta accumulates without firing)
+        // 8. Stepped fallback accumulator (sub-step delta accumulates without firing)
         var acc: Float = 0
         SystemKeyPoster.postSteppedFallback(delta: 0.03, accumulator: &acc, upKey: 0, downKey: 1, step: 0.0625)
         assert(abs(acc - 0.03) < 0.0001, "sub-step delta accumulates")
@@ -119,7 +360,7 @@ for f in "$ROOT"/app/Sources/*.swift; do
   SOURCES+=("$f")
 done
 
-swiftc -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" \
+swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" \
   "${SOURCES[@]}" /tmp/touchbar-canvas-tests.swift -o "$BIN"
 
 TBC_ROOT="$ROOT" "$BIN"
