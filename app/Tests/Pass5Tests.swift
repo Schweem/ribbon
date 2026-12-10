@@ -78,9 +78,13 @@ enum Pass5Tests {
         TestRunner.check(withSeconds == 1.0, "includesSeconds == true returns 1.0")
 
         // 4. SettingsCornerMetrics (NSConvolutionOverride1)
-        let suiteName = "tbc.test.corners.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        final class IsolatedUserDefaults: UserDefaults {
+            private var storage: [String: Any] = [:]
+            override func object(forKey defaultName: String) -> Any? { storage[defaultName] }
+            override func set(_ value: Any?, forKey defaultName: String) { storage[defaultName] = value }
+            override func set(_ value: Double, forKey defaultName: String) { storage[defaultName] = value }
+        }
+        let defaults = IsolatedUserDefaults()
 
         let unset = SettingsCornerMetrics.current(userDefaults: defaults)
         TestRunner.check(unset.overrideRadius == nil, "unset overrideRadius is nil")

@@ -1,27 +1,6 @@
-// Scriptable telemetry widget: file-watched and command-polled JSON status/gauge tiles.
+// Scriptable telemetry widget: file-watched, command-polled, and IPC-pushed JSON status/gauge tiles.
 
 import AppKit
-
-struct TelemetrySegment: Codable, Sendable {
-    let label: String?
-    let value: String?
-    let progress: Double?
-    let detail: String?
-    let color: String?
-}
-
-struct TelemetryPayload: Codable, Sendable {
-    let symbol: String?
-    let title: String?
-    let label: String?
-    let value: String?
-    let progress: Double?
-    let detail: String?
-    let color: String?
-    let updatedAt: Double?
-    let staleAfterSeconds: Double?
-    let segments: [TelemetrySegment]?
-}
 
 @MainActor
 private final class MiniMeterView: NSView {
@@ -69,6 +48,7 @@ final class TelemetryWidget: TouchBarWidget {
     private enum SourceMode {
         case file(URL)
         case command(String, interval: TimeInterval, timeout: TimeInterval)
+        case ipc(String)
         case none
     }
 
@@ -97,6 +77,9 @@ final class TelemetryWidget: TouchBarWidget {
     private var commandTimeoutWork: DispatchWorkItem?
     private var commandGeneration: Int = 0
 
+    // IPC-push state
+    private let ipcSubscriberId = UUID()
+
     // Payload state
     private(set) var lastPayload: TelemetryPayload?
     private(set) var lastPayloadReceivedAt: TimeInterval?
@@ -114,7 +97,10 @@ final class TelemetryWidget: TouchBarWidget {
         self.autoColorMode = item.optionString("autoColor")?.lowercased()
 
         let explicitSource = item.optionString("source")?.lowercased()
-        if explicitSource == "command" || (explicitSource == nil && item.optionString("command") != nil) {
+        if explicitSource == "ipc" || (explicitSource == nil && item.optionString("key") != nil) {
+            let key = item.optionString("key")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.mode = key.isEmpty ? .none : .ipc(key)
+        } else if explicitSource == "command" || (explicitSource == nil && item.optionString("command") != nil) {
             let cmd = item.optionString("command") ?? ""
             let interval = max(1.0, item.optionDouble("intervalSeconds") ?? 15.0)
             let timeout = max(0.5, min(10.0, item.optionDouble("timeoutSeconds") ?? 3.0))
@@ -184,6 +170,11 @@ final class TelemetryWidget: TouchBarWidget {
             t.tolerance = min(2.0, interval * 0.15)
             pollTimer = t
             startStalenessTimer()
+        case .ipc(let key):
+            context.ipcTelemetry.addSubscriber(key: key, id: ipcSubscriberId) { [weak self] entry in
+                self?.applyIPCEntry(entry)
+            }
+            startStalenessTimer()
         case .none:
             renderPlaceholder()
         }
@@ -193,6 +184,10 @@ final class TelemetryWidget: TouchBarWidget {
         guard isMounted else { return }
         isMounted = false
         commandGeneration += 1
+
+        if case .ipc(let key) = mode {
+            context.ipcTelemetry.removeSubscriber(key: key, id: ipcSubscriberId)
+        }
 
         fileWatcher?.stop()
         fileWatcher = nil
@@ -346,6 +341,35 @@ final class TelemetryWidget: TouchBarWidget {
             renderPlaceholder()
         }
         return false
+    }
+
+    // MARK: - IPC Push
+
+    @discardableResult
+    func applyIPCEntry(_ entry: IPCTelemetryStore.Entry?, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        guard let entry else {
+            lastRawBytes = nil
+            lastPayload = nil
+            lastPayloadReceivedAt = nil
+            renderPlaceholder()
+            return true
+        }
+
+        if let lastRawBytes, lastRawBytes == entry.rawBytes, let payload = lastPayload {
+            lastPayloadReceivedAt = entry.receivedAt
+            let stale = isStale(payload, now: now)
+            if stale != lastRenderedStale {
+                renderPayload(payload, now: now)
+                return true
+            }
+            return false
+        }
+
+        lastRawBytes = entry.rawBytes
+        lastPayload = entry.payload
+        lastPayloadReceivedAt = entry.receivedAt
+        renderPayload(entry.payload, now: now)
+        return true
     }
 
     private nonisolated static func terminateProcess(_ proc: Process) {

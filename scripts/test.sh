@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ARCH="$(uname -m)"
 BIN="/tmp/touchbar-canvas-tests"
-trap 'rm -f "$BIN"' EXIT
+CLI_BIN="/tmp/tbc-test-cli"
+trap 'rm -f "$BIN" "$CLI_BIN"' EXIT
 
 SOURCES=()
 for f in "$ROOT"/app/Sources/*.swift; do
@@ -21,3 +22,10 @@ swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "$
   "${SOURCES[@]}" "${TESTS[@]}" -o "$BIN"
 
 TBC_ROOT="$ROOT" "$BIN"
+
+swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" \
+  "$ROOT/app/Sources/IPCProtocol.swift" "$ROOT/cli/main.swift" -o "$CLI_BIN"
+
+"$CLI_BIN" --help >/dev/null
+"$CLI_BIN" --version >/dev/null
+echo "[PASS] tbc CLI smoke check"

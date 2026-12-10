@@ -14,6 +14,7 @@ if [ -d "$ROOT/app/Resources" ]; then
 fi
 
 swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" "$ROOT"/app/Sources/*.swift -o "$APP/Contents/MacOS/TouchBarCanvas"
+swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" "$ROOT/app/Sources/IPCProtocol.swift" "$ROOT/cli/main.swift" -o "$APP/Contents/MacOS/tbc"
 
 SIGN_ID="${TBC_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_ID" ]; then
@@ -24,6 +25,7 @@ if [ -z "$SIGN_ID" ]; then
   fi
 fi
 
+codesign --force --sign "$SIGN_ID" "$APP/Contents/MacOS/tbc" >/dev/null
 codesign --force --sign "$SIGN_ID" "$APP" >/dev/null
 
 echo "Signed with: $SIGN_ID"

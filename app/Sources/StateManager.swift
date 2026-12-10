@@ -35,6 +35,14 @@ final class StateManager {
         systemOverlayStateId == nil && peekStateId == nil && manualStateId == nil && appRuleStateId != nil
     }
 
+    var activeLayerName: String {
+        if systemOverlayStateId != nil { return "systemOverlay" }
+        if peekStateId != nil { return "peek" }
+        if manualStateId != nil { return "manual" }
+        if appRuleStateId != nil { return "appRule" }
+        return "default"
+    }
+
     init(config: AppConfig) {
         self.config = config
         self.effectiveStateId = config.defaultState

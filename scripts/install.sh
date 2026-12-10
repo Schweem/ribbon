@@ -2,9 +2,11 @@
 set -euo pipefail
 
 CONFIGURE_TOUCHBAR=0
+INSTALL_CLI=0
 for arg in "$@"; do
   case "$arg" in
     --configure-touchbar) CONFIGURE_TOUCHBAR=1 ;;
+    --install-cli) INSTALL_CLI=1 ;;
     *)
       echo "Unknown option: $arg" >&2
       exit 1
@@ -31,6 +33,29 @@ done
 rm -rf "$DEST_APP"
 cp -R "$ROOT/build/TouchBarCanvas.app" "$DEST_APP"
 echo "Installed: $DEST_APP"
+
+CLI_SRC="$DEST_APP/Contents/MacOS/tbc"
+CLI_BIN_DIR="/usr/local/bin"
+if [ ! -w "$CLI_BIN_DIR" ]; then
+  CLI_BIN_DIR="$HOME/.local/bin"
+fi
+CLI_LINK="$CLI_BIN_DIR/tbc"
+
+SHOULD_LINK_CLI=$INSTALL_CLI
+if [ "$SHOULD_LINK_CLI" -eq 0 ] && [ -t 0 ]; then
+  printf "Symlink 'tbc' CLI to %s? [y/N] " "$CLI_LINK"
+  read -r REPLY
+  case "$REPLY" in
+    [yY]|[yY][eE][sS]) SHOULD_LINK_CLI=1 ;;
+  esac
+fi
+if [ "$SHOULD_LINK_CLI" -eq 1 ]; then
+  mkdir -p "$CLI_BIN_DIR"
+  ln -sf "$CLI_SRC" "$CLI_LINK"
+  echo "Linked CLI: $CLI_LINK -> $CLI_SRC"
+else
+  echo "Tip: symlink the CLI anytime with: ln -sf \"$CLI_SRC\" \"$CLI_LINK\""
+fi
 
 CURRENT_MODE="$(defaults read com.apple.touchbar.agent PresentationModeGlobal 2>/dev/null || true)"
 if [ "$CURRENT_MODE" != "appWithControlStrip" ] && [ "$CURRENT_MODE" != "fullControlStrip" ]; then

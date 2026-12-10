@@ -55,7 +55,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private var wakeDebounceWork: DispatchWorkItem?
     private var activityWakeMonitors: [Any] = []
     private var lastTouchBarInteractionAt: Date = Date()
-    private var isDimmed = false
+    private(set) var isDimmed = false
     private var userPixelShiftOverride: Bool?
     private var lastConfigPixelShiftEnabled: Bool?
     private weak var expandedOwner: AnyObject?
@@ -70,6 +70,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     let volumeService = VolumeService()
     let brightnessService = BrightnessService()
     let kbBrightnessService = KeyboardBrightnessService()
+    let ipcTelemetry = IPCTelemetryStore()
 
     private(set) var activeStateId: String = "main"
 
@@ -322,6 +323,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             volume: volumeService,
             brightness: brightnessService,
             kbBrightness: kbBrightnessService,
+            ipcTelemetry: ipcTelemetry,
             theme: theme
         )
 

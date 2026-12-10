@@ -61,6 +61,7 @@ struct WidgetContext {
     let volume: VolumeService
     let brightness: BrightnessService
     let kbBrightness: KeyboardBrightnessService
+    let ipcTelemetry: IPCTelemetryStore
     let theme: ResolvedTheme
 }
 

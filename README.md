@@ -15,7 +15,8 @@ Inspired by [touchbar-layers](../touchbar-layers/README.md), TouchBar Canvas pro
 
 # Build and install to /Applications (or ~/Applications)
 # Pass --configure-touchbar to ensure macOS Control Strip is enabled for Native/Quit
-./scripts/install.sh
+# Pass --install-cli to symlink `tbc` into /usr/local/bin (or ~/.local/bin)
+./scripts/install.sh --install-cli
 
 # Run modular unit test suites in app/Tests/ (compiled with -swift-version 6)
 ./scripts/test.sh
@@ -74,6 +75,26 @@ Add file-watched or command-polled JSON status/gauge tiles without any external 
 }
 ```
 
+### CLI & External IPC (`tbc`)
+
+TouchBar Canvas runs an event-driven local Unix domain socket server (`/tmp/touchbar-canvas-<uid>.sock`, `0600` permissions, overridable via `TBC_SOCKET`) controlled by the bundled `tbc` CLI (`TouchBarCanvas.app/Contents/MacOS/tbc`):
+
+```bash
+tbc ping
+tbc status --json
+tbc states
+tbc state controls          # switch to a state (use 'auto' to clear override)
+tbc toggle-native           # toggle native macOS Touch Bar passthrough
+tbc reload                  # reload config.json immediately
+tbc settings layout         # open Settings directly to a tab
+
+# Push live data into a telemetry widget configured with "source": "ipc", "key": "claude"
+tbc push claude --symbol sparkles --label 5h --value 82% --progress 0.82
+tbc clear claude
+```
+
+See [examples/tbc-integrations.md](examples/tbc-integrations.md) for tmux, Neovim, AI coding agent, and Raycast recipes.
+
 ## Permissions
 
 - **Volume, brightness, keyboard backlight, battery, clock, app switching, and app launch** work without extra permissions.
@@ -89,5 +110,5 @@ Add file-watched or command-polled JSON status/gauge tiles without any external 
 
 ## Architecture & Roadmap
 
-- [SPEC.md](SPEC.md) — Current v1.2.1 shipped architecture, config schema, services, built-in widgets, telemetry, Settings & Visual Layout Editor, modular `app/Tests/`, and Pass 6–7 roadmap.
-- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 5 handover spec (shipped).
+- [SPEC.md](SPEC.md) — Current v1.3.0 shipped architecture, config schema, services, built-in widgets, telemetry, Settings & Visual Layout Editor, external IPC & `tbc` CLI, modular `app/Tests/`, and Pass 7 roadmap.
+- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 6 handover spec (shipped).

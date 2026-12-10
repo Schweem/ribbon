@@ -468,8 +468,16 @@ enum WidgetCatalog {
                     kind: .enumeration(options: [
                         WidgetEnumOption(value: "file", label: "Watched JSON File"),
                         WidgetEnumOption(value: "command", label: "Shell Command"),
+                        WidgetEnumOption(value: "ipc", label: "IPC Push (tbc)"),
                     ]),
                     defaultValue: .string("file")
+                ),
+                WidgetOptionSpec(
+                    key: "key",
+                    label: "IPC Key",
+                    kind: .string(placeholder: "claude"),
+                    defaultValue: nil,
+                    help: "Channel key for tbc push <key> when source is 'ipc'."
                 ),
                 WidgetOptionSpec(
                     key: "path",

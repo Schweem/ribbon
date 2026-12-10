@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu()
     private var signalSources: [DispatchSourceSignal] = []
+    private var ipcServer: IPCServer?
     private var didStart = false
     private var didTeardown = false
 
@@ -75,6 +76,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.updateStatusButton()
         }
         host.start(with: configStore.currentConfig)
+        let router = IPCRouter(
+            configStore: configStore,
+            stateManager: stateManager,
+            host: host,
+            onOpenSettings: { [weak self] tab in
+                self?.settingsController.show(tab: tab)
+            }
+        )
+        let server = IPCServer(socketPath: IPCConstants.defaultSocketPath(), router: router)
+        if !server.start() {
+            fputs("Warning: IPC server failed to bind at \(server.socketPath)\n", stderr)
+        }
+        ipcServer = server
         didStart = true
         updateStatusButton()
     }
@@ -86,6 +100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func teardownAndFlush() {
         guard didStart, !didTeardown else { return }
         didTeardown = true
+        ipcServer?.stop()
+        ipcServer = nil
         configStore.flushPendingSave()
         stateManager.teardown()
         host.teardown()

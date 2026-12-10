@@ -1,386 +1,365 @@
-# TouchBar Canvas — Pass 5 Handover Spec (Power, Optimization, Hygiene & Compositor Corner Respect)
+# TouchBar Canvas — Pass 6 Handover Spec (External IPC & `tbc` CLI)
 
-> **Purpose:** Self-contained implementation spec for a fresh agent session to complete **Pass 5**: eliminate background polling waste, fix the idle-dim wake loop, add universal timer coalescing and event-driven battery/clock updates, clean up Control Strip teardown and display ID caching, respect macOS `NSConvolutionOverride1` in Settings UI chrome, and extract the test suite into modular `app/Tests/` files.
+> **Purpose:** Self-contained implementation spec for a fresh agent session to complete **Pass 6**: add a zero-dependency local Unix domain socket IPC server (`IPCServer` + `IPCRouter`), an in-memory push telemetry channel (`IPCTelemetryStore` + `telemetry` widget `"source": "ipc"` mode), and the companion `tbc` CLI binary (`cli/main.swift`) for state switching, live widget pushes, status inspection, and tmux/Neovim/Raycast/agent integrations.
 >
-> **Roadmap Context:** Pass 5 is the second of the 4-pass post-v1.1 sequence:
+> **Roadmap Context:** Pass 6 is the third of the 4-pass post-v1.1 sequence:
 > * **Pass 4 (shipped):** In-App Settings, Launch at Login & Visual Layout Editor
-> * **Pass 5 (this spec):** Power, Optimization, Hygiene & Settings Compositor Corner Respect
-> * **Pass 6:** External IPC & CLI (`tbc`)
+> * **Pass 5 (shipped):** Power, Optimization, Hygiene & Settings Compositor Corner Respect
+> * **Pass 6 (this spec):** External IPC & CLI (`tbc`)
 > * **Pass 7:** Rich Daily-Driver Widgets (Now Playing, Audio Output / Mic Mute, App Dock, Pomodoro, real telemetry providers) replacing the redundant sliders on the `controls` tab
 >
-> **Baseline:** Read [README.md](README.md) and [SPEC.md](SPEC.md) first. The repo sits cleanly at Pass 4 (`4a67a40`) with `./scripts/build.sh` and `./scripts/test.sh` compiling and passing with **0 warnings and 0 errors** under `-swift-version 6`.
+> **Baseline:** Read [README.md](README.md) and [SPEC.md](SPEC.md) first. The repo sits cleanly at Pass 5 (`d2bcdef`, v1.2.1) with `./scripts/build.sh` and `./scripts/test.sh` compiling and passing with **0 warnings and 0 errors** under `-swift-version 6`.
 
 ---
 
 ## Global Invariants (Do Not Break)
 
-1. **Zero external dependencies.** Keep `./scripts/build.sh` and `./scripts/test.sh` as single `swiftc -swift-version 6` invocations linking only Apple system frameworks + existing runtime `dlopen` bridges. Do not introduce `Package.swift` or third-party dependencies.
-2. **True Swift 6 strict concurrency.** Both `./scripts/build.sh` and `./scripts/test.sh` MUST compile with `-swift-version 6` with **zero warnings and zero errors**.
-3. **Backwards-compatible `version: 1` JSON schema.** Pass 5 makes **no** breaking or additive changes to `~/.config/touchbar-canvas/config.json`.
-4. **Never break the live Touch Bar.** No regressions to Route B zero-flash state switching, Control Strip tray escape from `native`, OLED pixel shift, or Settings live previews.
-5. **Zero idle cost when Settings is closed.** Keep `SettingsWindowController` tearing down `NSHostingController` / `SettingsModel` on close.
-6. **Accurate OLED Touch Bar previews.** Compositor corner scaling (`NSConvolutionOverride1`) applies ONLY to Settings window chrome containers, never to the simulated Touch Bar pills inside the OLED previews (those must remain strictly bound to `theme.cornerRadius`).
+1. **Zero external dependencies.** Keep `./scripts/build.sh` and `./scripts/test.sh` as direct `swiftc -swift-version 6` invocations linking only Apple system frameworks + POSIX `Darwin` sockets + existing runtime `dlopen` bridges. Do not introduce `Package.swift` or third-party dependencies.
+2. **True Swift 6 strict concurrency.** The app (`TouchBarCanvas`), the CLI (`tbc`), and the test suite (`app/Tests/`) MUST all compile with `-swift-version 6` with **zero warnings and zero errors**.
+3. **Backwards-compatible `version: 1` JSON schema.** Existing `config.json` files continue to load unchanged. Adding `"source": "ipc"` and `"key": "<channel>"` to `telemetry` widget `options` is purely additive.
+4. **Zero idle CPU cost.** `IPCServer` MUST be purely event-driven (`DispatchSource.makeReadSource` on the listening socket) — zero timers, zero busy-wait loops.
+5. **Local-user-only security.** Bind the Unix domain socket with `0600` permissions (`chmod(path, 0o600)`) so only the current macOS user can connect, enforce a strict 64 KiB per-request size limit, and unlink the socket cleanly on shutdown.
+6. **Never break the live Touch Bar.** No regressions to Route B zero-flash state switching, Control Strip tray escape from `native`, HID-aware idle dim, OLED pixel shift, or Settings live previews.
 
 ---
 
-## Step 1 — HID-Aware Idle-Dim Loop Fix & Clean Tray Teardown
+## Step 1 — Shared IPC Protocol & Socket Path (`app/Sources/IPCProtocol.swift`)
 
-### Problem
-1. **Idle-dim wake loop:** In `TouchBarHost.swift`, `idleDimTimer` counts down for `timeoutSeconds` regardless of keyboard/mouse activity because `activityWakeMonitors` are only installed *after* dimming. While actively typing or mousing without touching the Touch Bar, the bar dims every `timeoutSeconds` (`0.5s` fade) and immediately wakes on the next keystroke/mouse movement (`0.12s` fade), creating a distracting periodic flash loop.
-2. **Control Strip tray leak on exit:** `TouchBarHost.teardown()` dismisses the system-modal `NSTouchBar` but does not remove `trayItem` via `PrivateTB.removeTrayItem(_:)` or clear `setControlStripPresence(Self.trayId, false)`.
+### Goal
+Define a clean, `Codable`, `Sendable` NDJSON protocol shared by both `TouchBarCanvas` (`app/Sources/`) and `tbc` (`cli/main.swift`).
 
 ### Files
-* `app/Sources/TouchBarHost.swift`
-* `app/Sources/PrivateTB.swift` (already exposes `removeTrayItem` & `setControlStripPresence` — verify no changes needed)
+* **New:** `app/Sources/IPCProtocol.swift`
 
 ### Spec
-1. **Pure testable idle-dim decision helper on `TouchBarHost`:**
-   * Define:
-     ```swift
-     enum IdleDimDecision: Equatable, Sendable {
-         case dimNow
-         case reschedule(after: TimeInterval)
-     }
-     ```
-   * Add:
-     ```swift
-     static func nextIdleDimDecision(
-         timeout: TimeInterval,
-         hidIdle: TimeInterval,
-         touchIdle: TimeInterval
-     ) -> IdleDimDecision
-     ```
-     * Clamp `hidIdle = max(0, hidIdle)` and `touchIdle = max(0, touchIdle)`.
-     * Compute `effectiveIdle = min(hidIdle, touchIdle)` (so either normal keyboard/mouse/trackpad input OR direct Touch Bar touch counts as user activity).
-     * If `effectiveIdle + 0.5 >= timeout`, return `.dimNow`.
-     * Otherwise return `.reschedule(after: max(1.0, timeout - effectiveIdle))`.
-2. **HID-aware idle-dim scheduling in `TouchBarHost`:**
-   * Add `private var lastTouchBarInteractionAt: Date = Date()`.
-   * Update `noteUserInteraction()`:
-     * Set `lastTouchBarInteractionAt = Date()`.
-     * Remove `activityWakeMonitors`.
-     * If `isDimmed`: set `isDimmed = false`, unpause `brightnessService.setPaused(false)` and `kbBrightnessService.setPaused(false)` (see Step 2), and animate `rootContainer.alphaValue = 1.0` (`0.12s`).
-     * Call `resetIdleDimTimer()`.
-   * Refactor `resetIdleDimTimer(delay: TimeInterval? = nil)`:
-     * Invalidate any existing `idleDimTimer`.
-     * Guard `dimConfig.enabled`, `dimConfig.timeoutSeconds > 0`, `bar != nil`; otherwise restore `alphaValue = 1.0`, `isDimmed = false`, unpause brightness services, and return.
-     * Schedule one-shot `idleDimTimer` for `let wait = max(1.0, delay ?? dimConfig.timeoutSeconds)` with `tolerance = min(5.0, wait * 0.1)`.
-     * When the timer fires:
-       * Query `let hidIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .anyInputEventType)` (zero-overhead system idle check; requires no Accessibility permission).
-       * Compute `let touchIdle = Date().timeIntervalSince(lastTouchBarInteractionAt)`.
-       * Switch on `Self.nextIdleDimDecision(timeout: dimConfig.timeoutSeconds, hidIdle: hidIdle, touchIdle: touchIdle)`:
-         * `.reschedule(let remaining)`: call `resetIdleDimTimer(delay: remaining)` — do **not** dim!
-         * `.dimNow`: set `isDimmed = true`, pause `brightnessService.setPaused(true)` and `kbBrightnessService.setPaused(true)`, call `installActivityWakeMonitors()`, and animate `rootContainer.alphaValue` to `CGFloat(max(0.15, min(1.0, dimConfig.dimAlpha)))` (`0.5s`).
-   * Ensure `apply()` (both native branch and custom branch), `handleSleep()`, and `teardown()` leave `brightnessService` and `kbBrightnessService` cleanly unpaused when leaving dimmed state (note: `unmountAll()` already removes subscribers and stops polling when native/sleeping).
-3. **Clean Control Strip tray teardown in `TouchBarHost.teardown()`:**
-   * Pause `pixelShifter.setPaused(true)`.
-   * After dismissing `bar`, if `let trayItem`:
-     ```swift
-     PrivateTB.setControlStripPresence(Self.trayId, false)
-     PrivateTB.removeTrayItem(trayItem)
-     self.trayItem = nil
-     ```
+1. **Socket path resolution (`IPCConstants`):**
+   * `static let maxRequestBytes = 65_536`
+   * `static func defaultSocketPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> String`:
+     * If `environment["TBC_SOCKET"]` is non-empty, expand tilde and return it.
+     * Otherwise return `"/tmp/touchbar-canvas-\(getuid()).sock"` (short, well below macOS's 104-byte `sun_path` limit, and never pollutes `~/.config/touchbar-canvas` dotfile repos).
+2. **Request model (`IPCRequest: Codable, Equatable, Sendable`):**
+   * `let cmd: String`
+   * Optional command fields (all `nil` when unused):
+     * `let state: String?` (for `setState`)
+     * `let tab: String?` (for `openSettings`: `"general" | "appearance" | "triggers" | "layout"`)
+     * `let key: String?` (for `pushTelemetry`, `clearTelemetry`)
+     * `let payload: TelemetryPayload?` (for `pushTelemetry`)
+   * Supported `cmd` values:
+     * `"ping"`
+     * `"status"`
+     * `"listStates"`
+     * `"setState"`
+     * `"clearManual"`
+     * `"toggleNative"`
+     * `"reload"`
+     * `"openSettings"`
+     * `"pushTelemetry"`
+     * `"clearTelemetry"`
+3. **Response models (`Codable, Equatable, Sendable`):**
+   * `IPCStateSummary`:
+     * `let id: String`
+     * `let name: String`
+     * `let isNative: Bool`
+     * `let isActive: Bool`
+   * `IPCFrontmostApp`:
+     * `let bundleId: String`
+     * `let name: String`
+   * `IPCStatusData`:
+     * `let version: String`
+     * `let effectiveState: String`
+     * `let defaultState: String`
+     * `let activeLayer: String` (`"systemOverlay" | "peek" | "manual" | "appRule" | "default"`)
+     * `let manualState: String?`
+     * `let appRuleState: String?`
+     * `let peekState: String?`
+     * `let systemOverlayState: String?`
+     * `let frontmostApp: IPCFrontmostApp?`
+     * `let states: [IPCStateSummary]`
+     * `let pixelShiftEnabled: Bool`
+     * `let isDimmed: Bool`
+     * `let accessibilityTrusted: Bool`
+     * `let configPath: String`
+     * `let lastError: String?`
+     * `let lastWarning: String?`
+     * `let pushedTelemetryKeys: [String]`
+   * `IPCResponse`:
+     * `let ok: Bool`
+     * `let message: String?` (short human-friendly confirmation, e.g. `"pong"`, `"Switched to 'controls'"`, `"Pushed telemetry to 'claude'"`)
+     * `let error: String?`
+     * `let status: IPCStatusData?`
+     * `let states: [IPCStateSummary]?`
+     * `let effectiveState: String?`
+   * Convenience static constructors:
+     * `IPCResponse.ok(_ message: String? = nil, effectiveState: String? = nil, status: IPCStatusData? = nil, states: [IPCStateSummary]? = nil)`
+     * `IPCResponse.fail(_ error: String)`
+4. **Ensure `TelemetryPayload` & `TelemetrySegment` are accessible to `cli/main.swift`:**
+   * Move `TelemetrySegment` and `TelemetryPayload` definitions into `IPCProtocol.swift` (or keep them in a standalone `Sendable` section of `IPCProtocol.swift` with `Equatable` conformance added) so `cli/main.swift` can compile by including only `app/Sources/IPCProtocol.swift` + `cli/main.swift` — keeping `tbc` fast to build with zero AppKit dependency!
 
 ---
 
-## Step 2 — Timer Coalescing, Event-Driven Battery/Clock & Brightness Display Caching
+## Step 2 — In-Memory Push Telemetry Store & `TelemetryWidget` IPC Mode
 
-### Problem
-1. Every `Timer.scheduledTimer` across the app currently leaves `timer.tolerance == 0`, preventing macOS from coalescing CPU wakeups.
-2. `ClockWidget` wakes every `5.0s` (720 wakeups/hr) even when displaying `"HH:mm"`, and can lag up to 5 seconds behind the minute rollover.
-3. `BatteryWidget` polls `IOPSCopyPowerSourcesInfo()` every `30.0s` instead of listening to IOKit's power source run-loop notification.
-4. `PolledLevelService` (`BrightnessService` & `KeyboardBrightnessService`) polls hardware every `2.0s` even while the Touch Bar is idle-dimmed, and `BrightnessService` re-enumerates `CGGetOnlineDisplayList` on every poll/scrub.
+### Goal
+Allow external scripts, tmux hooks, Neovim plugins, and AI coding agents to push live JSON status/gauge updates directly into mounted `telemetry` widgets over IPC with zero disk writes and zero polling.
 
 ### Files
-* `app/Sources/PixelShift.swift`
-* `app/Sources/StockWidgets.swift`
-* `app/Sources/SystemServices.swift`
+* **New:** `app/Sources/IPCTelemetryStore.swift`
+* **Edit:**
+  * `app/Sources/WidgetCore.swift`
+  * `app/Sources/TouchBarHost.swift`
+  * `app/Sources/TelemetryWidget.swift`
+  * `app/Sources/WidgetCatalog.swift`
 
 ### Spec
-1. **`PixelShifter` (`PixelShift.swift`):**
-   * In `syncTimer()`, set `timer.tolerance = min(15.0, interval * 0.25)`.
-2. **Minute-aligned `ClockWidget` (`StockWidgets.swift`):**
-   * Make `ClockWidget` `internal` (or expose pure static helpers on an internal helper type / `ClockWidget`) so unit tests can test it directly:
-     * `static func formatIncludesSeconds(_ format: String) -> Bool`:
-       * Scan characters of `format`, toggling `inLiteral` on single quotes (`'`, handling escaped `''`).
-       * Outside quoted literals, return `true` if any character is `"s"`, `"S"`, or `"A"`; otherwise `false`.
-     * `static func nextFireInterval(now: Date, includesSeconds: Bool, calendar: Calendar = .current) -> TimeInterval`:
-       * If `includesSeconds`: return `1.0`.
-       * Otherwise: compute seconds into the current minute (`now.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)` — handle negative/sub-second safely via `let rem = now.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 60); let normalized = rem < 0 ? rem + 60 : rem; return max(0.2, (60.0 - normalized) + 0.05)`). Adding a tiny `+0.05s` cushion guarantees `DateFormatter` always formats the new minute on wakeup.
-   * Scheduling behavior in `ClockWidget`:
-     * On `mount()`: call `update()`, schedule the next tick, and register `NotificationCenter.default` observers for `NSNotification.Name.NSSystemClockDidChange` and `NSNotification.Name.NSCalendarDayChanged` (both call `update()` + reschedule).
-     * When `includesSeconds == true`: repeating `1.0s` timer with `tolerance = 0.1`.
-     * When `includesSeconds == false`: one-shot timer scheduled for `nextFireInterval(now: Date(), includesSeconds: false)` with `tolerance = 0.25`; on fire, call `update()` and schedule the next minute-aligned one-shot timer (zero drift, ~60 wakeups/hr instead of 720/hr, and crisp rollover right at `:00`).
-     * On `unmount()`: invalidate `timer` and remove clock/day notification observers.
-3. **Event-driven `BatteryWidget` (`SystemServices.swift` & `StockWidgets.swift`):**
-   * Add a small `@MainActor final class BatteryPowerSourceMonitor` in `SystemServices.swift`:
-     * Uses `IOPSNotificationCreateRunLoopSource(callback, context)` with a `@convention(c)` callback and a retained/weak-box `Unmanaged` context (zero Swift 6 concurrency warnings, safe teardown with `CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)` + `CFRunLoopSourceInvalidate(source)`).
-     * Expose `func start(onChange: @escaping @MainActor () -> Void) -> Bool` (returns `true` if the run-loop source was created and attached, `false` if unavailable) and `func stop()`.
-     * Ensure `deinit` or `stop()` cleans up the `CFRunLoopSource` and `Unmanaged` box without leaks or use-after-free.
-   * In `BatteryWidget`:
-     * On `mount()`: call `update()`, start `BatteryPowerSourceMonitor { [weak self] in self?.update() }`.
-     * Only if `monitor.start(...)` returns `false`, start a fallback `60.0s` repeating timer with `tolerance = 10.0`.
-     * On `unmount()`: stop `monitor` and invalidate fallback `timer`.
-4. **Pause-aware `PolledLevelService` (`SystemServices.swift`):**
-   * Add `private(set) var isPaused = false`.
-   * Add `func setPaused(_ paused: Bool)`:
-     * Guard `isPaused != paused`.
-     * Set `isPaused = paused`.
-     * If `paused`: call `stopPolling()`.
-     * Else if `!subscribers.isEmpty`: call `refresh()` immediately, then `startPolling()`.
-   * In `addSubscriber`: only call `startPolling()` if `!isPaused`.
-   * In `startPolling()`: set `timer.tolerance = 0.5` on the `2.0s` `pollTimer`.
-5. **Display ID caching in `BrightnessService` (`SystemServices.swift`):**
-   * Add `private var cachedDisplayID: CGDirectDisplayID?` and `private var screenObserver: NSObjectProtocol?`.
-   * Add `private func targetDisplayID() -> CGDirectDisplayID`: returns `cachedDisplayID` if set, otherwise resolves via `Self.resolveTargetDisplayID()`, caches it, and returns it.
-   * Add `func invalidateCachedDisplayID()` setting `cachedDisplayID = nil`.
-   * Observe `NSApplication.didChangeScreenParametersNotification` on `.main` (registered on first `addSubscriber` / `startPolling` or `init`, cleaned up appropriately; simplest is registering in `init` since `BrightnessService` is a singleton owned by `TouchBarHost`, or lazily when subscribers > 0 and removing when subscribers == 0 to preserve lifecycle hygiene): when display configuration changes, call `invalidateCachedDisplayID()` and `refresh()`.
-   * In `readHardwareLevel()` and `writeHardwareLevel(_:)`:
-     * Try `getFn`/`setFn` with `targetDisplayID()`.
-     * If the call fails (non-zero return), call `invalidateCachedDisplayID()` and retry once with the freshly resolved ID before returning `nil`/`false`.
-
----
-
-## Step 3 — `ScreenshotOverlayMonitor` Resident-Polling Optimization
-
-### Problem
-On modern macOS, `com.apple.screencaptureui` frequently remains resident in memory indefinitely after the user takes a single screenshot. Currently `ScreenshotOverlayMonitor.updateScreenshotWatchTimer` falls into `else if hasRunningProcess { desiredInterval = 0.40 }`, calling `CGWindowListCopyWindowInfo` 2.5 times per second for the remainder of the session even with zero screenshot UI on screen.
-
-### Files
-* `app/Sources/ScreenshotOverlayMonitor.swift`
-
-### Spec
-1. **Pure testable poll-schedule helper on `ScreenshotOverlayMonitor`:**
-   * Define:
-     ```swift
-     struct PollSchedule: Equatable, Sendable {
-         let interval: TimeInterval
-         let tolerance: TimeInterval
-     }
-
-     static func desiredPollSchedule(
-         isOverlayVisible: Bool,
-         inProbe: Bool,
-         hasRunningProcess: Bool,
-         isAccessibilityTrusted: Bool
-     ) -> PollSchedule
-     ```
-   * Rules:
-     * `isOverlayVisible == true`: `PollSchedule(interval: 0.04, tolerance: 0.01)` (fast exit detection while overlay is on screen).
-     * `inProbe == true`: `PollSchedule(interval: 0.08, tolerance: 0.02)` (short active probe after `Cmd+Shift+3/4/5`, launch, activation, KVO, or post-dismissal cooldown).
-     * `hasRunningProcess && !isAccessibilityTrusted`: `PollSchedule(interval: 2.0, tolerance: 0.5)` (low-cost coalesced fallback ONLY when Accessibility isn't granted to observe `Cmd+Shift+3/4/5`).
-     * Otherwise (`!hasRunningProcess` OR `hasRunningProcess && isAccessibilityTrusted`): `PollSchedule(interval: 0, tolerance: 0)` (**zero resident polling**).
-2. **Post-dismissal cooldown & timer tolerance:**
-   * In `syncOverlay(notify:)`: when `isOverlayVisible` transitions from `true` → `false`, extend `screenshotProbeUntil` by `0.75s` (brief cooldown so rapid back-to-back captures feel instant before polling drops to `0`).
-   * In `updateScreenshotWatchTimer(hasRunningProcess:)`:
-     * Compute `schedule = Self.desiredPollSchedule(isOverlayVisible: isOverlayVisible, inProbe: Date() < screenshotProbeUntil, hasRunningProcess: hasRunningProcess, isAccessibilityTrusted: AXIsProcessTrusted())`.
-     * If `schedule.interval <= 0`: invalidate and clear `screenshotWatchTimer` and `screenshotWatchInterval = 0`.
-     * Otherwise, when creating/replacing `screenshotWatchTimer`, set `timer.tolerance = schedule.tolerance`.
-   * In `reinstallMonitors()` (called by `StateManager.refreshGlobalMonitorsIfNeeded()` whenever Accessibility trust changes): also call `updateScreenshotWatchTimer(hasRunningProcess: !Self.runningScreenshotPIDs().isEmpty)` so granting Accessibility immediately stops any 2s fallback timer.
-
----
-
-## Step 4 — `TelemetryWidget` Command-Mode Byte-Diffing & Timer Tolerance
-
-### Problem
-1. File mode in `TelemetryWidget.readFile` already compares `lastRawBytes == data` to skip redundant JSON decoding and `NSStackView` teardown/rebuilding, but command mode (`runCommand`) decodes and rebuilds the entire widget view hierarchy on every poll even when stdout bytes are identical.
-2. `pollTimer` and `stalenessTimer` have `tolerance == 0`.
-
-### Files
-* `app/Sources/TelemetryWidget.swift`
-
-### Spec
-1. **Timer tolerance:**
-   * In `mount()` (`.command` branch): set `pollTimer?.tolerance = min(2.0, interval * 0.15)`.
-   * In `startStalenessTimer()`: set `stalenessTimer?.tolerance = 5.0`.
-2. **Testable command-output byte-diffing:**
-   * Extract internal method on `TelemetryWidget`:
-     ```swift
-     @discardableResult
-     func applyCommandOutput(_ data: Data, now: TimeInterval = Date().timeIntervalSince1970) -> Bool
-     ```
-     * Returns `true` if `renderPayload(_:)` was executed, `false` if skipped (or failed decode).
-     * **Identical-bytes fast path:** If `let lastRawBytes, lastRawBytes == data`, `let payload = lastPayload`:
-       * Update `lastPayloadReceivedAt = now` (a fresh successful command run with unchanged output is still fresh — do **not** let it falsely go stale when `payload.updatedAt == nil`).
+1. **`IPCTelemetryStore` (`app/Sources/IPCTelemetryStore.swift`):**
+   * `@MainActor final class IPCTelemetryStore`:
+     * `struct Entry: Equatable, Sendable { let payload: TelemetryPayload; let rawBytes: Data; let receivedAt: TimeInterval }`
+     * `private var entries: [String: Entry] = [:]`
+     * `private var subscribers: [String: [UUID: (Entry?) -> Void]] = [:]`
+     * `var keys: [String] { entries.keys.sorted() }`
+     * `func entry(for key: String) -> Entry?`
+     * `func push(key: String, payload: TelemetryPayload, now: TimeInterval = Date().timeIntervalSince1970)`:
+       * Encode `payload` deterministically (`JSONEncoder` with `.sortedKeys`) to `rawBytes`.
+       * Update `entries[key] = Entry(payload: payload, rawBytes: rawBytes, receivedAt: now)`.
+       * Notify all subscribers registered for `key` with the new `Entry`.
+     * `func clear(key: String)`:
+       * Remove `entries[key]`.
+       * Notify all subscribers registered for `key` with `nil`.
+     * `func addSubscriber(key: String, id: UUID, handler: @escaping (Entry?) -> Void)`:
+       * Store `handler` under `subscribers[key]?[id]`.
+       * Immediately invoke `handler(entries[key])` so newly mounted widgets (e.g. after switching states) render the latest pushed value with zero flicker.
+     * `func removeSubscriber(key: String, id: UUID)`:
+       * Remove `id` from `subscribers[key]`; prune empty inner dictionary.
+2. **Wire `IPCTelemetryStore` through `TouchBarHost` and `WidgetContext`:**
+   * Add `let ipcTelemetry = IPCTelemetryStore()` on `TouchBarHost`.
+   * Add `let ipcTelemetry: IPCTelemetryStore` to `WidgetContext` in `WidgetCore.swift` (and update `TouchBarHost.apply()` + `TestSupport.makeTestWidgetContext(root:)`).
+   * Expose `private(set) var isDimmed = false` on `TouchBarHost` so `IPCStatusData` can report `isDimmed` cleanly.
+3. **Add `.ipc(key: String)` mode to `TelemetryWidget` (`app/Sources/TelemetryWidget.swift`):**
+   * Extend `SourceMode` with `case ipc(String)`.
+   * Add `private let ipcSubscriberId = UUID()`.
+   * In `init(item:context:)`:
+     * If `explicitSource == "ipc"` (or `explicitSource == nil && item.optionString("key") != nil`):
+       * Read `key = item.optionString("key")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""`.
+       * Set `mode = key.isEmpty ? .none : .ipc(key)`.
+   * In `mount()`:
+     * For `.ipc(let key)`:
+       * Subscribe to `context.ipcTelemetry.addSubscriber(key: key, id: ipcSubscriberId) { [weak self] entry in self?.applyIPCEntry(entry) }`.
+       * Call `startStalenessTimer()` (only checks staleness every 30s with 5s tolerance).
+   * In `unmount()`:
+     * If `case .ipc(let key) = mode`: call `context.ipcTelemetry.removeSubscriber(key: key, id: ipcSubscriberId)`.
+   * Add internal `@discardableResult func applyIPCEntry(_ entry: IPCTelemetryStore.Entry?, now: TimeInterval = Date().timeIntervalSince1970) -> Bool`:
+     * If `entry == nil`: clear `lastRawBytes`, `lastPayload`, `lastPayloadReceivedAt`, call `renderPlaceholder()`, return `true`.
+     * If `let lastRawBytes, lastRawBytes == entry.rawBytes, let payload = lastPayload`:
+       * Update `lastPayloadReceivedAt = entry.receivedAt`.
        * Check `let stale = isStale(payload, now: now)`. If `stale != lastRenderedStale`, call `renderPayload(payload, now: now)` and return `true`.
-       * Otherwise return `false` without re-decoding JSON or rebuilding `contentStack`!
-     * **Changed-bytes path:** Decode `TelemetryPayload`:
-       * On success: store `lastRawBytes = data`, `lastPayload = decoded`, `lastPayloadReceivedAt = now`, call `renderPayload(decoded, now: now)`, return `true`.
-       * On decode failure: if `lastPayload == nil`, call `renderPlaceholder()`. Return `false`.
-   * Update `runCommand`'s completion block on `@MainActor` to simply call `self.applyCommandOutput(collected)`.
-   * Update `isStale(_:now:)` / `renderPayload(_:now:)` to accept `now: TimeInterval = Date().timeIntervalSince1970` so unit tests can verify staleness transitions deterministically without sleeping.
+       * Otherwise return `false` (skip redundant view rebuild!).
+     * Otherwise store `lastRawBytes = entry.rawBytes`, `lastPayload = entry.payload`, `lastPayloadReceivedAt = entry.receivedAt`, call `renderPayload(entry.payload, now: now)`, return `true`.
+   * Note: `isStale` in `.ipc` mode uses `payload.updatedAt ?? lastPayloadReceivedAt` (same non-file branch it already has!).
+4. **Update `WidgetCatalog.swift`:**
+   * Add `"ipc"` (`"IPC Push (tbc)"`) to `telemetry`'s `"source"` enum option choices.
+   * Add `"key"` (`"IPC Key"`, `.string`, placeholder `"claude"`, help `"Channel key for tbc push <key> when source is 'ipc'"`) to `telemetry`'s options list.
 
 ---
 
-## Step 5 — Settings UI Compositor Corner Radius (`NSConvolutionOverride1`) Respect
+## Step 3 — `IPCRouter` & Event-Driven Unix Socket `IPCServer`
 
-### Problem
-Users who customize macOS window corner rounding via global defaults (`defaults write -g NSConvolutionOverride1 -float <radius>`, unset to restore) get updated outer `NSWindow` corners automatically, while internal SwiftUI chrome containers inside Settings (`SettingsView`, `SettingsAppearanceTab`, `SettingsLayoutTab`) stay fixed at hardcoded corner radii (`8`, `10`, `6`, `4`, `Capsule()`).
+### Goal
+Expose all runtime controls over a local Unix domain socket with clean Swift 6 concurrency and full testability.
 
 ### Files
-* `app/Sources/SettingsModel.swift`
-* `app/Sources/SettingsView.swift`
-* `app/Sources/SettingsAppearanceTab.swift`
-* `app/Sources/SettingsLayoutTab.swift`
+* **New:** `app/Sources/IPCServer.swift`
+* **Edit:**
+  * `app/Sources/StateManager.swift`
+  * `app/Sources/main.swift`
 
 ### Spec
-1. **Pure `SettingsCornerMetrics` type (in `SettingsModel.swift`):**
-   ```swift
-   struct SettingsCornerMetrics: Equatable, Sendable {
-       static let defaultsKey = "NSConvolutionOverride1"
-       static let baselineWindowRadius: CGFloat = 12.0
-
-       let overrideRadius: CGFloat?
-
-       var scale: CGFloat {
-           guard let overrideRadius else { return 1.0 }
-           return min(1.0, max(0.0, overrideRadius / Self.baselineWindowRadius))
-       }
-
-       func radius(_ base: CGFloat) -> CGFloat {
-           let scaled = max(0.0, base) * scale
-           return (scaled * 2.0).rounded() / 2.0
-       }
-
-       static func current(userDefaults: UserDefaults = .standard) -> SettingsCornerMetrics {
-           guard let raw = userDefaults.object(forKey: defaultsKey) else {
-               return SettingsCornerMetrics(overrideRadius: nil)
-           }
-           let parsed: Double?
-           if let num = raw as? NSNumber {
-               parsed = num.doubleValue
-           } else if let str = raw as? String {
-               parsed = Double(str.trimmingCharacters(in: .whitespacesAndNewlines))
-           } else {
-               parsed = nil
-           }
-           guard let val = parsed, val.isFinite else {
-               return SettingsCornerMetrics(overrideRadius: nil)
-           }
-           return SettingsCornerMetrics(overrideRadius: CGFloat(val))
-       }
-   }
-   ```
-   * Behavior check:
-     * Unset (`nil`): `scale == 1.0`, every `radius(base)` returns `base` unchanged.
-     * `overrideRadius == 0`: `scale == 0.0`, every `radius(base)` returns `0` (crisp square chrome).
-     * `overrideRadius == 6`: `scale == 0.5`, `10 → 5`, `8 → 4`, `6 → 3`, `4 → 2`.
-     * `overrideRadius > 12` (e.g. `20`): clamped to `scale == 1.0` so small buttons/badges don't over-round.
-     * Negative values: clamped to `0.0`.
-2. **Live refresh on `SettingsModel` (`SettingsModel.swift`):**
-   * Add `@Published var cornerMetrics: SettingsCornerMetrics` initialized via `SettingsCornerMetrics.current()`.
-   * Inside `refreshSystemStatus()` (which already runs on `show()` and `windowDidBecomeKey(_:)`), update:
+1. **Expose active layer helper on `StateManager` (`StateManager.swift`):**
+   * Add computed property:
      ```swift
-     let updatedCorners = SettingsCornerMetrics.current()
-     if cornerMetrics != updatedCorners {
-         cornerMetrics = updatedCorners
+     var activeLayerName: String {
+         if systemOverlayStateId != nil { return "systemOverlay" }
+         if peekStateId != nil { return "peek" }
+         if manualStateId != nil { return "manual" }
+         if appRuleStateId != nil { return "appRule" }
+         return "default"
      }
      ```
-3. **Apply to Settings UI chrome containers (leaving Touch Bar pill previews independent):**
-   * **`SettingsView.swift`:**
-     * Pass `cornerMetrics: model.cornerMetrics` to `SettingsTabBar` → `SettingsTabButton`.
-     * Use `cornerMetrics.radius(8)` for the tab button background and `contentShape`.
-   * **`SettingsAppearanceTab.swift`:**
-     * Use `model.cornerMetrics.radius(8)` for the outer black OLED preview container's `.clipShape` and `.overlay` stroke (`lines 215–218`).
-     * **Do NOT change** `previewPill(...)`'s `cornerRadius` (stays strictly bound to `theme.cornerRadius`).
-   * **`SettingsLayoutTab.swift`:**
-     * State sidebar pills (`Default` / `Native` / `Live` badges around line 140): replace `Capsule()` with `RoundedRectangle(cornerRadius: model.cornerMetrics.radius(8), style: .continuous)` (renders identically as a pill at `scale == 1.0`, scales smoothly down to square at `0`).
-     * Outer OLED strip preview container clip & border (`lines 518–521`): use `model.cornerMetrics.radius(10)`.
-     * **Do NOT change** items *inside* the OLED strip preview (`flexibleSpace`, `spacer`, widget pills, `bar` slider capsules — they preview the physical Touch Bar geometry and `theme.cornerRadius`).
-     * Inspector widget type badge (`line 685`): use `model.cornerMetrics.radius(4)`.
-     * Inspector Raw JSON `TextEditor` border (`line 800`): use `model.cornerMetrics.radius(6)`.
-   * No new UI controls or status rows needed — silently respects the system override when present.
+2. **`IPCRouter` (`app/Sources/IPCServer.swift`):**
+   * `@MainActor final class IPCRouter`:
+     * Initialized with `(configStore: ConfigStore, stateManager: StateManager, host: TouchBarHost, onOpenSettings: ((SettingsTab?) -> Void)? = nil)`.
+     * `func handle(_ request: IPCRequest) -> IPCResponse`:
+       * `"ping"` → `.ok("pong")`
+       * `"status"` → builds `IPCStatusData` from `configStore`, `stateManager`, `host`, `host.ipcTelemetry.keys`, `Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"`, `AXIsProcessTrusted()`. Returns `.ok(status: data)`.
+       * `"listStates"` → maps `configStore.currentConfig.states` to `[IPCStateSummary]` with `isActive: state.id == stateManager.effectiveStateId`. Returns `.ok(states: list)`.
+       * `"setState"` → validates non-empty `request.state` and `configStore.currentConfig.state(for: id) != nil` (returning `.fail("Unknown state '\(id)'")` if missing); calls `stateManager.selectManual(id)`; returns `.ok("Switched to '\(id)'", effectiveState: stateManager.effectiveStateId)`.
+       * `"clearManual"` → calls `stateManager.clearManual()`; returns `.ok("Cleared manual override", effectiveState: stateManager.effectiveStateId)`.
+       * `"toggleNative"` → verifies a native state exists (else `.fail("No native state configured")`); calls `stateManager.toggleNative()`; returns `.ok("Toggled native state", effectiveState: stateManager.effectiveStateId)`.
+       * `"reload"` → calls `configStore.reload(force: true)`; if `let err = configStore.lastError` returns `.fail(err)`, else `.ok("Reloaded config", effectiveState: stateManager.effectiveStateId)`.
+       * `"openSettings"` → parses optional `request.tab` via `SettingsTab(rawValue:)` (rejecting unknown tab names with `.fail(...)`), invokes `onOpenSettings?(parsedTab)`, returns `.ok("Opened Settings")`.
+       * `"pushTelemetry"` → validates non-empty trimmed `key` and non-nil `payload`; calls `host.ipcTelemetry.push(key: key, payload: payload)`; returns `.ok("Pushed telemetry to '\(key)'")`.
+       * `"clearTelemetry"` → validates non-empty trimmed `key`; calls `host.ipcTelemetry.clear(key: key)`; returns `.ok("Cleared telemetry '\(key)'")`.
+       * Any other `cmd` → `.fail("Unknown command '\(request.cmd)'")`.
+3. **`IPCServer` (`app/Sources/IPCServer.swift`):**
+   * `@MainActor final class IPCServer`:
+     * Properties: `let socketPath: String`, `private let router: IPCRouter`, `private var listenFD: Int32 = -1`, `private var acceptSource: DispatchSourceRead?`, `private let ioQueue = DispatchQueue(label: "com.local.touchbarcanvas.ipc", qos: .userInitiated)`.
+     * `func start() -> Bool`:
+       * Guard `listenFD == -1`.
+       * Ensure parent directory exists.
+       * Remove stale socket file if present (`unlink(socketPath)`).
+       * Create `socket(AF_UNIX, SOCK_STREAM, 0)`, set `SO_NOSIGPIPE` = 1 and `O_NONBLOCK`.
+       * Populate `sockaddr_un` (validate UTF-8 byte count fits in `sun_path` minus NUL terminator; fail cleanly if too long).
+       * `bind(...)`, `chmod(socketPath, 0o600)`, `listen(fd, 16)`.
+       * Create `DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)` whose event handler drains `accept(fd, nil, nil)` in a loop until `EAGAIN`/`EWOULDBLOCK`, handling each accepted client fd on `ioQueue` (with `SO_NOSIGPIPE`, 1.0s `SO_RCVTIMEO`/`SO_SNDTIMEO`).
+       * For each client connection:
+         * Read bytes up to `\n` or EOF, capped at `IPCConstants.maxRequestBytes`. If oversized, write `.fail("Request exceeds 64 KiB limit")` and close.
+         * Decode `IPCRequest` via `JSONDecoder`. On decode error, write `.fail("Invalid JSON request: ...")` and close.
+         * Hop synchronously or asynchronously onto `@MainActor` (`DispatchQueue.main.async { MainActor.assumeIsolated { ... } }`) to call `router.handle(req)`, then write JSON-encoded `IPCResponse` + `"\n"` and `close(clientFD)` back on `ioQueue`.
+         * Note: keep the client handling helper `nonisolated static` so Swift 6 strict concurrency has zero warnings!
+     * `func stop()`:
+       * Cancel `acceptSource` (`acceptSource?.cancel(); acceptSource = nil`), close `listenFD` in cancel handler (or synchronously if no source), reset `listenFD = -1`, and `unlink(socketPath)`.
+4. **Wire into `AppDelegate` (`app/Sources/main.swift`):**
+   * Add `private var ipcServer: IPCServer?`.
+   * In `applicationDidFinishLaunching` (after `host.start(...)`):
+     ```swift
+     let router = IPCRouter(
+         configStore: configStore,
+         stateManager: stateManager,
+         host: host,
+         onOpenSettings: { [weak self] tab in
+             self?.settingsController.show(tab: tab)
+         }
+     )
+     let server = IPCServer(socketPath: IPCConstants.defaultSocketPath(), router: router)
+     if !server.start() {
+         fputs("Warning: IPC server failed to bind at \(server.socketPath)\n", stderr)
+     }
+     ipcServer = server
+     ```
+   * Note: verify `SettingsWindowController.show(tab: SettingsTab? = nil)` — if `show()` currently takes no arguments, add optional `tab: SettingsTab? = nil` parameter that sets `model.selectedTab = tab` when non-nil!
+   * In `teardownAndFlush()`: call `ipcServer?.stop(); ipcServer = nil` before `host.teardown()`.
 
 ---
 
-## Step 6 — Modular `app/Tests/` Extraction, Pass 5 Unit Tests & Documentation
+## Step 4 — Companion `tbc` CLI (`cli/main.swift`) & Build/Install Integration
 
-### Problem
-`scripts/test.sh` currently embeds ~470 lines of Swift inside a heredoc (`cat > /tmp/touchbar-canvas-tests.swift`), making tests hard to browse, edit, lint, or review in git diffs.
+### Goal
+Ship a fast, zero-dependency `tbc` command-line tool built alongside `TouchBarCanvas.app` for terminal, tmux, Neovim, Raycast, and shell-script workflows.
 
 ### Files
 * **New:**
-  * `app/Tests/TestSupport.swift`
-  * `app/Tests/ConfigTests.swift`
-  * `app/Tests/StateManagerTests.swift`
-  * `app/Tests/TelemetryTests.swift`
-  * `app/Tests/CatalogAndSystemTests.swift`
-  * `app/Tests/Pass5Tests.swift`
-  * `app/Tests/TestMain.swift`
+  * `cli/main.swift`
+  * `examples/tbc-integrations.md`
 * **Edit:**
+  * `scripts/build.sh`
+  * `scripts/install.sh`
+
+### Spec
+1. **CLI Argument Parsing & Commands (`cli/main.swift`):**
+   * Global options (accepted before or after subcommand where unambiguous):
+     * `--socket <path>` (overrides `TBC_SOCKET` / default socket)
+     * `--json` (raw JSON output for scripting / `jq`)
+     * `-h`, `--help`
+     * `--version`
+   * Subcommands:
+     * `tbc ping` → sends `ping`, prints `pong` (or JSON with `--json`).
+     * `tbc status [--json]` → sends `status`, prints a concise human-readable summary (active state + layer, default state, frontmost app, pixel shift, dimmed, accessibility, config path, pushed telemetry keys, any error/warning) or pretty JSON with `--json`.
+     * `tbc states [--json]` → sends `listStates`, prints each state with `*` marking active state and `(native)` tag when native.
+     * `tbc state <id>` → if `<id> == "auto"`, sends `clearManual`; otherwise sends `setState` for `<id>`.
+     * `tbc toggle-native` → sends `toggleNative`.
+     * `tbc reload` → sends `reload`.
+     * `tbc settings [general|appearance|triggers|layout]` → sends `openSettings`.
+     * `tbc push <key> [options]` → builds a `TelemetryPayload` from either:
+       * `--json '<json>'`: decodes raw JSON string as `TelemetryPayload`
+       * `--stdin`: reads `TelemetryPayload` JSON from `stdin` (capped at 64 KiB)
+       * Flag mode: `--symbol <sf>`, `--title <str>`, `--label <str>`, `--value <str>`, `--progress <0..1>`, `--detail <str>`, `--color <spec>`, `--stale-after <sec>`, `--updated-at <unix>` (validates at least one display field or `--json`/`--stdin` is provided).
+       * Sends `pushTelemetry` with `key` and `payload`.
+     * `tbc clear <key>` → sends `clearTelemetry`.
+   * **Unix Socket Client (`IPCClient` inside `cli/main.swift`):**
+     * Connects to `socketPath` (`AF_UNIX`, `SOCK_STREAM`, 2.0s `SO_RCVTIMEO`/`SO_SNDTIMEO`, `SO_NOSIGPIPE`).
+     * If connect fails (`ENOENT` / `ECONNREFUSED`), prints actionable stderr message: `"TouchBar Canvas is not running (could not connect to \(socketPath)). Launch TouchBarCanvas.app first."` and exits `1`.
+     * Writes JSON-encoded `IPCRequest` + `"\n"`, reads response line up to `\n`/EOF, decodes `IPCResponse`.
+     * Exits `0` if `response.ok`, prints `response.error` to `stderr` and exits `1` otherwise.
+2. **Build & Install Integration:**
+   * **`scripts/build.sh`:**
+     * After compiling `TouchBarCanvas`, compile `tbc` in a second `swiftc -swift-version 6 -O` invocation using ONLY `app/Sources/IPCProtocol.swift` and `cli/main.swift` → output to `$APP/Contents/MacOS/tbc`.
+     * `codesign` signs the bundle (including `tbc` inside `Contents/MacOS/`).
+   * **`scripts/install.sh`:**
+     * Add `--install-cli` flag (and in interactive mode, offer or print the one-line symlink command) to symlink `$DEST_APP/Contents/MacOS/tbc` into `/usr/local/bin/tbc` (or `$HOME/.local/bin/tbc` if `/usr/local/bin` is not writable).
+3. **Integration Examples (`examples/tbc-integrations.md`):**
+   * Short, copy-pasteable recipes for:
+     * **tmux** (`set-hook` pushing active session/window or switching to a `tmux` state)
+     * **Neovim** (`FocusGained` / mode / LSP diagnostics push via `tbc push nvim ...`)
+     * **AI coding agent / script** (`tbc push claude --symbol sparkles --label 5h --value 82% --progress 0.82`)
+     * **Raycast Script Command** (toggle native / switch state / reload)
+
+---
+
+## Step 5 — Unit Tests, Version Bump (`1.3.0`) & Documentation
+
+### Files
+* **New:** `app/Tests/IPCTests.swift`
+* **Edit:**
+  * `app/Tests/TestSupport.swift`
+  * `app/Tests/TestMain.swift`
   * `scripts/test.sh`
   * `app/Info.plist`
   * `SPEC.md`
   * `README.md`
 
 ### Spec
-1. **Extract existing tests cleanly into `app/Tests/`:**
-   * `TestSupport.swift`: `@MainActor enum TestRunner` (or free helpers) providing `check(_ cond: @autoclosure () -> Bool, _ msg: String)` (with file/line reporting on failure), `spinMainRunLoop(maxSeconds:until:)`, `withTempDir(_:)`, and `makeTestWidgetContext(root:)`.
-   * `ConfigTests.swift`: migrates all existing default-config, semantic validation, hot-reload resilience, per-app native rule toggle, color parser, `ConfigStore.save(_:)` / debounced `applyAndScheduleSave` / `flushPendingSave` / `resetToDefault`, and `AppConfig` structural mutation tests.
-   * `StateManagerTests.swift`: migrates all 5-layer priority stack, wildcard/appName matching, `untilAppChange`/`sticky` modes, and `toggleNative()` tests.
-   * `TelemetryTests.swift`: migrates single/multi-segment decoding, staleness, `autoColor`, identical-bytes file rewrite, `FileWatcher` tests, **plus** new command-mode byte-diffing tests:
-     * `applyCommandOutput` renders on first valid payload (`returns true`).
-     * `applyCommandOutput` with identical bytes skips re-render (`returns false`) while advancing `lastPayloadReceivedAt` (verified by checking `isStale` remains `false` after threshold would otherwise have elapsed).
-     * `applyCommandOutput` with changed bytes re-renders (`returns true`).
-     * `applyCommandOutput` with identical bytes after staleness flips (e.g., payload with explicit stale `updatedAt` vs fresh) re-renders (`returns true`).
-   * `CatalogAndSystemTests.swift`: migrates `WidgetCatalog` completeness/round-trip and `LaunchAtLogin`/`SystemDiagnostics` smoke tests.
-   * `Pass5Tests.swift`: dedicated tests for Pass 5 behavior:
-     * **`TouchBarHost.nextIdleDimDecision`:**
-       * Active HID (`hidIdle = 10`, `touchIdle = 60`, `timeout = 60`) → `.reschedule(after: 50)`.
-       * Active Touch Bar (`hidIdle = 90`, `touchIdle = 5`, `timeout = 60`) → `.reschedule(after: 55)`.
-       * Both idle past timeout (`hidIdle = 65`, `touchIdle = 70`, `timeout = 60`) → `.dimNow`.
-       * Within 0.5s boundary (`hidIdle = 59.6`, `touchIdle = 60`, `timeout = 60`) → `.dimNow`.
-       * Minimum reschedule clamp (`hidIdle = 59.2`, `timeout = 60`) → `.reschedule(after: 1.0)` (never `< 1.0`).
-     * **`ScreenshotOverlayMonitor.desiredPollSchedule`:**
-       * `isOverlayVisible: true` → `interval == 0.04, tolerance == 0.01`.
-       * `inProbe: true` (overlay hidden) → `interval == 0.08, tolerance == 0.02`.
-       * Resident process + `isAccessibilityTrusted: true` (not visible, not in probe) → `interval == 0, tolerance == 0`.
-       * Resident process + `isAccessibilityTrusted: false` (not visible, not in probe) → `interval == 2.0, tolerance == 0.5`.
-       * No running process → `interval == 0, tolerance == 0`.
-     * **`ClockWidget` format & alignment helpers:**
-       * `formatIncludesSeconds("HH:mm") == false`, `formatIncludesSeconds("E MMM d, h:mm a") == false`.
-       * `formatIncludesSeconds("HH:mm:ss") == true`, `formatIncludesSeconds("HH:mm:ss.SSS") == true`.
-       * Quoted literal `'s'` is ignored: `formatIncludesSeconds("HH:mm 'sec'") == false`.
-       * `nextFireInterval(now: ..., includesSeconds: false)` returns `~60.05 - sec` (e.g., at `:45.0` returns `~15.05`, always in `0.2...60.1`).
-       * `nextFireInterval(now: ..., includesSeconds: true) == 1.0`.
-     * **`SettingsCornerMetrics` (`NSConvolutionOverride1`):**
-       * Use an isolated `UserDefaults(suiteName: "tbc.test.corners.\(UUID().uuidString)")!` (removed on defer) so host defaults are never touched.
-       * Unset → `overrideRadius == nil`, `scale == 1.0`, `radius(10) == 10`, `radius(8) == 8`.
-       * `0.0` → `scale == 0.0`, `radius(10) == 0`, `radius(4) == 0`.
-       * `6.0` → `scale == 0.5`, `radius(10) == 5`, `radius(8) == 4`, `radius(6) == 3`, `radius(4) == 2`.
-       * `24.0` → clamped `scale == 1.0`, `radius(8) == 8`.
-       * `-3.0` → clamped `scale == 0.0`, `radius(8) == 0`.
-       * String value `"6"` parses cleanly to `6.0`; non-numeric string `"auto"` safely falls back to `nil` (`scale == 1.0`).
-   * `TestMain.swift`: `@main @MainActor struct TestMain` invoking each suite in order with concise status output (`[PASS] ConfigTests`, ..., `All TouchBar Canvas unit checks passed.`).
-2. **Simplify `scripts/test.sh`:**
-   * Remove the inline heredoc entirely.
-   * Collect `app/Sources/*.swift` (excluding `main.swift`) + `app/Tests/*.swift`.
-   * Compile with `swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0"` to `/tmp/touchbar-canvas-tests`, run with `TBC_ROOT="$ROOT"`, and clean up `$BIN` on `trap EXIT`.
-   * Verify `scripts/build.sh` still compiles ONLY `app/Sources/*.swift` (never `app/Tests/*.swift`).
+1. **New `app/Tests/IPCTests.swift`:**
+   * **`IPCProtocol` tests:**
+     * `IPCConstants.defaultSocketPath(environment:)` respects `TBC_SOCKET` override and falls back to `/tmp/touchbar-canvas-<uid>.sock`.
+     * `IPCRequest` & `IPCResponse` JSON encode/decode round-trip (including `pushTelemetry` with nested `TelemetryPayload` & `segments`).
+   * **`IPCTelemetryStore` & `TelemetryWidget` `.ipc` mode tests:**
+     * Push before mount: newly mounted `.ipc` widget immediately receives cached payload on `mount()`.
+     * Identical-bytes push skips re-render (`applyIPCEntry` returns `false`) while updating `lastPayloadReceivedAt`.
+     * Changed-bytes push re-renders (`returns true`).
+     * `clear(key:)` notifies mounted widget and resets `lastRenderedStale == nil` (placeholder).
+     * `unmount()` unsubscribes cleanly (subsequent pushes do not update unmounted widget).
+   * **`IPCRouter` tests:**
+     * `ping` → `ok == true`, `message == "pong"`.
+     * `status` → reports `effectiveState`, `activeLayer`, `states`, `pushedTelemetryKeys`.
+     * `listStates` → marks active state accurately.
+     * `setState` (valid) → switches `stateManager.effectiveStateId`; `setState` (unknown) → `ok == false`.
+     * `clearManual` → clears manual override and restores underlying layer.
+     * `toggleNative` → toggles to/from `native`.
+     * `reload` → reloads config from temp file.
+     * `pushTelemetry` / `clearTelemetry` → updates `host.ipcTelemetry.keys` and rejects empty key or missing payload.
+     * `openSettings` → invokes callback with parsed `SettingsTab`, rejects unknown tab name.
+     * Unknown `cmd` → returns `ok == false`.
+   * **End-to-end Unix Domain Socket test (`IPCServer`):**
+     * Bind `IPCServer` to a temp socket inside `TestRunner.withTempDir` (verify socket path `< 100` bytes, e.g. `/tmp/tbc-test-<short>.sock`).
+     * Verify file mode is `0600`.
+     * Connect via POSIX `AF_UNIX` client on a background queue while spinning `RunLoop.main` via `TestRunner.spinMainRunLoop`, send `{"cmd":"ping"}\n`, verify `{"ok":true,"message":"pong"}` response.
+     * Send `{"cmd":"setState","state":"controls"}\n`, verify state switched.
+     * Send malformed JSON `{bad\n`, verify `ok == false` error response without crashing server.
+     * Call `server.stop()` and verify socket file is unlinked.
+2. **Compile-check `cli/main.swift` in `scripts/test.sh`:**
+   * Also compile `app/Sources/IPCProtocol.swift` + `cli/main.swift` under `-swift-version 6` into `/tmp/tbc-test-cli`, run `--help` and `--version` smoke checks, and clean it up in `trap EXIT`.
 3. **Version & Documentation:**
-   * Bump `CFBundleShortVersionString` in `app/Info.plist` to `1.2.1` and `CFBundleVersion` to `3`.
+   * Bump `CFBundleShortVersionString` in `app/Info.plist` to `1.3.0` and `CFBundleVersion` to `4`.
    * Update `SPEC.md`:
-     * Add `app/Tests/` to Section 2's directory tree.
-     * Add **Pass 5** to Section 8 (Shipped Implementation Status).
-     * Update Section 9 roadmap to show Pass 5 shipped and Passes 6–7 remaining.
+     * Add `IPCProtocol.swift`, `IPCTelemetryStore.swift`, `IPCServer.swift`, `cli/main.swift`, `app/Tests/IPCTests.swift`, and `examples/tbc-integrations.md` to Section 2.
+     * Document the IPC protocol, `"source": "ipc"` telemetry mode, and `tbc` CLI.
+     * Add **Pass 6** to Section 8 and update Section 9 roadmap to show Pass 7 remaining.
    * Update `README.md`:
-     * Note Pass 5 power/efficiency improvements and the modular `app/Tests/` test runner where appropriate.
+     * Add a concise **CLI & External IPC (`tbc`)** section with usage examples.
 
 ---
 
 ## Execution Order & Verification Checklist
 
-Execute in order: **Step 1 → Step 2 → Step 3 → Step 4 → Step 5 → Step 6**.
+Execute in order: **Step 1 → Step 2 → Step 3 → Step 4 → Step 5**.
 
 ### Automated Verification
-- [ ] `./scripts/build.sh` compiles under `-swift-version 6` with **0 warnings and 0 errors**.
-- [ ] `./scripts/test.sh` compiles `app/Sources/` + `app/Tests/` under `-swift-version 6` with **0 warnings and 0 errors**, and all unit test suites pass.
+- [ ] `./scripts/build.sh` compiles both `TouchBarCanvas` and `tbc` under `-swift-version 6` with **0 warnings and 0 errors**.
+- [ ] `./scripts/test.sh` compiles `app/Sources/` + `app/Tests/` and `cli/main.swift` under `-swift-version 6` with **0 warnings and 0 errors**, and all unit test suites (including `IPCTests`) pass.
 - [ ] No external dependencies added; `git status` shows no untracked build artifacts.
 
 ### Manual Hardware Smoke Test (Before Final Commit)
-- [ ] Launch via `./scripts/run.sh` and work normally (typing/mousing) for longer than `idleDim.timeoutSeconds`: confirm the Touch Bar does **not** dim/flash while you are actively typing/mousing.
-- [ ] Leave keyboard, mouse, and Touch Bar completely idle past `idleDim.timeoutSeconds`: confirm the bar dims smoothly, and touching the Touch Bar or moving the mouse wakes it cleanly with up-to-date brightness sliders.
-- [ ] Take a screenshot (`Cmd+Shift+5` or `Cmd+Shift+4`): confirm the bar yields to the native screenshot Touch Bar and restores immediately on dismissal; confirm Activity Monitor shows near-zero idle CPU afterward even if `screencaptureui` remains running.
-- [ ] Verify clock rolls over crisply on the minute boundary, and plugging/unplugging power updates the battery indicator immediately.
-- [ ] Run `defaults write -g NSConvolutionOverride1 -float 0` (or `unround.sh 4`), focus **Settings…**, and confirm Settings UI chrome (tab buttons, preview frames, sidebar badges, inspector badges/border) adapts smoothly while the OLED preview pills stay bound to `theme.cornerRadius`; run `defaults delete -g NSConvolutionOverride1` (`reround.sh`), refocus Settings, and confirm default rounding restores.
-- [ ] Quit TouchBar Canvas (`Quit` menu item or `pkill -x TouchBarCanvas`): confirm both the modal Touch Bar and the Control Strip tray icon disappear cleanly.
+- [ ] Launch via `./scripts/run.sh` and run `build/TouchBarCanvas.app/Contents/MacOS/tbc ping` and `tbc status`: confirm instant response and accurate live state.
+- [ ] Run `tbc state controls`, `tbc state auto`, and `tbc toggle-native`: confirm Touch Bar switches cleanly with zero flash and returns to stock/custom as expected.
+- [ ] Add a `telemetry` widget with `"source": "ipc", "key": "demo"`, run `tbc push demo --symbol sparkles --label Demo --value 75% --progress 0.75`, confirm instant Touch Bar update; run `tbc clear demo` and confirm placeholder restores.
+- [ ] Run `tbc settings layout`: confirm Settings opens directly to the **States & Layout** tab.
+- [ ] Quit TouchBar Canvas and confirm `/tmp/touchbar-canvas-$(id -u).sock` is removed cleanly and `tbc ping` reports the clear "not running" error.

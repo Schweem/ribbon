@@ -1,6 +1,6 @@
-# TouchBar Canvas — Architecture & Baseline Spec (v1.2.1 Shipped)
+# TouchBar Canvas — Architecture & Baseline Spec (v1.3.0 Shipped)
 
-> **Status:** v1.2.1 Foundation + Passes 1–5 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, native SwiftUI Settings, Launch at Login & Visual Layout Editor, and Pass 5 power/optimization/hygiene, compositor corner respect, and modular `app/Tests/` suite).
+> **Status:** v1.3.0 Foundation + Passes 1–6 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, native SwiftUI Settings, Launch at Login & Visual Layout Editor, Pass 5 power/optimization/hygiene, compositor corner respect, modular `app/Tests/` suite, and Pass 6 local Unix domain socket IPC server, in-memory push telemetry, and companion `tbc` CLI).
 
 > **Goal:** An extensible, config-driven Touch Bar engine on macOS with stock-parity controls, live hot-reload, OLED protection (pixel shift + idle dim), and dynamic context switching—designed so custom modules, external telemetry, and future GUI/IPC layers sit cleanly on top of the same core.
 
@@ -22,8 +22,8 @@
 ```text
 touchbar-canvas/
 ├── README.md
-├── SPEC.md                             # This file (v1.2.1 shipped baseline)
-├── NEXT_PASS_SPEC.md                   # Pass 5 handover spec (shipped)
+├── SPEC.md                             # This file (v1.3.0 shipped baseline)
+├── NEXT_PASS_SPEC.md                   # Pass 6 handover spec (shipped)
 ├── app/
 │   ├── Info.plist
 │   ├── Resources/
@@ -40,7 +40,10 @@ touchbar-canvas/
 │       ├── WidgetCore.swift            # TouchBarWidget, ResolvedTheme, WidgetContext, WidgetRegistry, TouchTile, PillLabel, ScrubPillView, ExpandableScrubView, ScrubBarView
 │       ├── SystemServices.swift        # VolumeService (CoreAudio), PolledLevelService, BrightnessService (DisplayServices), KeyboardBrightnessService (CoreBrightness), BatteryService (IOKit), SystemKeyPoster
 │       ├── StockWidgets.swift          # Built-in widgets: esc, ScrubControlWidget (volume/brightness/kbBrightness), media, clock, battery, button, stateButton, label, spacer
-│       ├── TelemetryWidget.swift       # Scriptable file-watched & command-polled JSON telemetry/meter widget
+│       ├── TelemetryWidget.swift       # Scriptable file-watched, command-polled, and IPC-pushed JSON telemetry/meter widget
+│       ├── IPCProtocol.swift           # Shared NDJSON IPC protocol, socket path resolver, and TelemetryPayload types
+│       ├── IPCTelemetryStore.swift     # In-memory pub/sub store for live push telemetry over IPC
+│       ├── IPCServer.swift             # Event-driven AF_UNIX DispatchSource server (0600) and IPCRouter
 │       ├── ScreenshotOverlayMonitor.swift # Isolated macOS screenshot overlay visibility & adaptive probe monitor
 │       ├── StateManager.swift          # 5-layer priority stack + TriggerEngine (app focus, modifier peek, overlay delegation)
 │       ├── TouchBarHost.swift          # Route B single-container NSTouchBar host, idle dim, pixel shift sync, Control Strip tray, wake/sleep observers
@@ -60,12 +63,16 @@ touchbar-canvas/
 │       ├── TelemetryTests.swift        # Decoding, staleness, autoColor, file/command byte-diffing & FileWatcher
 │       ├── CatalogAndSystemTests.swift # PixelShifter, stepped fallback, WidgetCatalog & diagnostics
 │       ├── Pass5Tests.swift            # Idle-dim decision, overlay poll schedule, clock alignment & corner metrics
+│       ├── IPCTests.swift              # IPCProtocol, IPCTelemetryStore/.ipc widget, IPCRouter & AF_UNIX server tests
 │       └── TestMain.swift              # @main entry point running all suites
+├── cli/
+│   └── main.swift                      # Zero-dependency companion `tbc` CLI (built with IPCProtocol.swift only)
 ├── config/
 │   └── default-config.json             # Canonical default config (bundled into app Resources on build)
 ├── examples/
 │   ├── mock-ai-usage.sh                # File-mode multi-segment telemetry example
-│   └── disk-free.sh                    # Command-mode telemetry example
+│   ├── disk-free.sh                    # Command-mode telemetry example
+│   └── tbc-integrations.md             # Copy-pasteable tmux, Neovim, AI agent, and Raycast `tbc` recipes
 └── scripts/
     ├── build.sh                        # Single swiftc build + codesign + bundle assembly
     ├── run.sh                          # Build, stop running instance, launch
@@ -181,7 +188,7 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 | `stateButton` | `PillLabel` highlighted when `target` is active | `label`, `symbol`, `target`, `minWidth`, `iconSize` |
 | `label` | Static text/symbol display | `text`, `symbol`, `fontSize` |
 | `spacer` | Fixed-width empty view | `width` (default `12`) |
-| `telemetry` (`meter`) | File-watched or command-polled JSON status/gauge pill (single or multi-segment, staleness dimming + `~`, autoColor) | `source` (`"file"`\|`"command"`), `path`, `command`, `intervalSeconds`, `timeoutSeconds`, `staleAfterSeconds`, `placeholder`, `barWidth`, `autoColor` |
+| `telemetry` (`meter`) | File-watched, command-polled, or IPC-pushed JSON status/gauge pill (single or multi-segment, staleness dimming + `~`, autoColor) | `source` (`"file"`\|`"command"`\|`"ipc"`), `path`, `command`, `key`, `intervalSeconds`, `timeoutSeconds`, `staleAfterSeconds`, `placeholder`, `barWidth`, `autoColor` |
 
 ---
 
@@ -193,6 +200,15 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 3. **Manual override** (`manualStateId`) — set by `stateButton`, `switchState`, `toggleNative`, or menu bar. Cleared on app switches when `manualOverrideMode == "untilAppChange"`.
 4. **App-focus rule** (`appRuleStateId`) — updated on `NSWorkspace.didActivateApplicationNotification`. Users can also toggle per-app native passthrough directly from the menu bar (**Use Native Touch Bar for \<App\>**).
 5. **Default state** (`config.defaultState`).
+
+---
+
+## 7.5 External IPC & `tbc` CLI (`IPCProtocol.swift`, `IPCTelemetryStore.swift`, `IPCServer.swift`, `cli/main.swift`)
+
+* **Transport:** Event-driven `AF_UNIX` `SOCK_STREAM` server (`DispatchSource.makeReadSource`, zero idle CPU) bound at `/tmp/touchbar-canvas-<uid>.sock` (overridable via `TBC_SOCKET`) with `0600` permissions, 64 KiB per-request limit, and clean `unlink` on shutdown.
+* **NDJSON Protocol:** Single-line JSON `IPCRequest` → `IPCResponse` supporting `ping`, `status`, `listStates`, `setState`, `clearManual`, `toggleNative`, `reload`, `openSettings`, `pushTelemetry`, and `clearTelemetry`.
+* **Push Telemetry (`"source": "ipc"`):** `IPCTelemetryStore` holds pushed `TelemetryPayload` entries in memory by `key`, immediately delivers cached values on widget `mount()`, skips redundant redraws on identical payload bytes, and restores placeholders on `clearTelemetry`.
+* **Companion `tbc` CLI:** Compiled alongside `TouchBarCanvas.app` into `Contents/MacOS/tbc` using only `IPCProtocol.swift` + `cli/main.swift` (zero AppKit dependency), with optional `/usr/local/bin/tbc` or `~/.local/bin/tbc` symlink via `./scripts/install.sh --install-cli`. See [examples/tbc-integrations.md](examples/tbc-integrations.md) for tmux, Neovim, AI agent, and Raycast recipes.
 
 ---
 
@@ -209,21 +225,21 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 - [x] Unified icon system: menu bar template glyph (with error/warning dot), Control Strip tray icon, compiled `AppIcon.icns`.
 - [x] `TelemetryWidget` (`file` + `command` modes, multi-segment payloads, staleness, `autoColor`) + `examples/mock-ai-usage.sh` & `examples/disk-free.sh`.
 
-### Hardening & Feature Passes 1–5
+### Hardening & Feature Passes 1–6
 - [x] **Pass 1:** Fixed lifecycle cleanup, muted downward scrub edge case, state override handling, and telemetry pipe race/timeout cleanup.
 - [x] **Pass 2:** Extracted shared `FileWatcher`, `PolledLevelService`, and unified `ScrubControlWidget`; added `systemOverlay` screenshot yield; expanded `scripts/test.sh` and added `scripts/install.sh`.
 - [x] **Pass 3 (Phase 3):** Enforced `-swift-version 6` strict concurrency in `build.sh` & `test.sh` (`@MainActor PrivateTB`); fixed `toggleNative()` from app-rule `native`, `TelemetryWidget` identical-bytes rewrite staleness refresh, and `ActionRunner.runShell` stdio/`PATH` hygiene; extracted `ScreenshotOverlayMonitor.swift`; added `.gitignore` and untracked `build/`; expanded `scripts/test.sh` across `ConfigStore`, `StateManager`, `TelemetryWidget`, and `FileWatcher`.
 - [x] **Pass 4:** Added native SwiftUI **Settings…** & Visual Layout Editor (`SettingsWindowController`, `SettingsModel`, 4 modular tabs), `SMAppService` Launch at Login (`LaunchAtLogin.swift`), metadata-driven `WidgetCatalog.swift`, generalized `ConfigStore.save(_:)` / debounced `applyAndScheduleSave` / `AppConfig` mutation helpers, and Pass 4 unit checks in `scripts/test.sh`.
 - [x] **Pass 5:** Fixed HID-aware idle-dim wake loop and clean Control Strip tray teardown; added universal timer coalescing (`timer.tolerance`), minute-aligned `ClockWidget`, event-driven `BatteryPowerSourceMonitor` (IOKit), pause-aware `PolledLevelService` with `BrightnessService` display ID caching, zero-resident-polling `ScreenshotOverlayMonitor`, `TelemetryWidget` command-mode byte-diffing, Settings UI `NSConvolutionOverride1` corner-radius respect, and modular `app/Tests/` suite.
+- [x] **Pass 6:** Added local Unix domain socket IPC server (`IPCProtocol`, `IPCServer`, `IPCRouter`), in-memory push telemetry (`IPCTelemetryStore` + `telemetry` `"source": "ipc"` mode), zero-dependency `tbc` CLI (`cli/main.swift`), `--install-cli` symlink support, `examples/tbc-integrations.md`, and `IPCTests` unit/e2e test suite.
 
 ---
 
 ## 9. Roadmap
 
-### Planned Multi-Pass Sequence (Post-Pass 5)
-With Pass 5 shipping power/efficiency optimizations, lifecycle hygiene, Settings compositor corner respect, and the modular `app/Tests/` suite, two passes remain in the current sequence:
-* **Pass 5 (shipped):** Power, Optimization, Hygiene & Settings Compositor Corner Respect.
-* **Pass 6 — External IPC & CLI (`tbc`):** Local control for state switching, live widget/telemetry pushes, status inspection, and tmux/Neovim/Raycast integration.
+### Planned Multi-Pass Sequence (Post-Pass 6)
+With Pass 6 shipping external IPC and the `tbc` CLI, one pass remains in the current sequence:
+* **Pass 6 (shipped):** External IPC & CLI (`tbc`).
 * **Pass 7 — Rich Built-In Widgets & `controls` Tab Overhaul:** Now Playing, audio output / mic-mute switcher, App Dock, Pomodoro timer, and real AI quota / git status providers—replacing the redundant sliders currently on the `controls` tab.
 
 ### Product Positioning & Differentiation (vs. MTMR)

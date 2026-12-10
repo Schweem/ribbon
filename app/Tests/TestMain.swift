@@ -25,6 +25,9 @@ struct TestMain {
         Pass5Tests.run()
         print("[PASS] Pass5Tests")
 
+        try IPCTests.run()
+        print("[PASS] IPCTests")
+
         print("All TouchBar Canvas unit checks passed.")
     }
 }

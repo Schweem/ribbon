@@ -44,6 +44,7 @@ enum TestRunner {
             volume: VolumeService(),
             brightness: BrightnessService(),
             kbBrightness: KeyboardBrightnessService(),
+            ipcTelemetry: host.ipcTelemetry,
             theme: ResolvedTheme(.default)
         )
     }
