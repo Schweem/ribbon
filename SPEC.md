@@ -1,6 +1,6 @@
-# TouchBar Canvas — Architecture & Baseline Spec (v1.2 Shipped)
+# TouchBar Canvas — Architecture & Baseline Spec (v1.2.1 Shipped)
 
-> **Status:** v1.2 Foundation + Passes 1–4 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, expanded unit tests, and native SwiftUI Settings, Launch at Login & Visual Layout Editor).
+> **Status:** v1.2.1 Foundation + Passes 1–5 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, native SwiftUI Settings, Launch at Login & Visual Layout Editor, and Pass 5 power/optimization/hygiene, compositor corner respect, and modular `app/Tests/` suite).
 
 > **Goal:** An extensible, config-driven Touch Bar engine on macOS with stock-parity controls, live hot-reload, OLED protection (pixel shift + idle dim), and dynamic context switching—designed so custom modules, external telemetry, and future GUI/IPC layers sit cleanly on top of the same core.
 
@@ -22,13 +22,13 @@
 ```text
 touchbar-canvas/
 ├── README.md
-├── SPEC.md                             # This file (v1.1 shipped baseline)
-├── NEXT_PASS_SPEC.md                   # Phase 3 handover spec (hardening, modularization, tests)
+├── SPEC.md                             # This file (v1.2.1 shipped baseline)
+├── NEXT_PASS_SPEC.md                   # Pass 5 handover spec (shipped)
 ├── app/
 │   ├── Info.plist
 │   ├── Resources/
 │   │   └── AppIcon.icns                # Compiled macOS app bundle icon
-│   └── Sources/
+│   ├── Sources/
 │       ├── main.swift                  # AppDelegate, menu bar UI, single-instance & signal handling
 │       ├── AppIcons.swift              # Menu bar & Control Strip tray template glyphs
 │       ├── PrivateTB.swift             # DFRFoundation runtime bridge
@@ -53,6 +53,14 @@ touchbar-canvas/
 │       ├── SettingsAppearanceTab.swift # Appearance & OLED tab: live-debounced theme & OLED protection sliders
 │       ├── SettingsTriggersTab.swift   # Rules & Triggers tab: App Focus Rules & Modifier Peeks editor
 │       └── SettingsLayoutTab.swift     # States & Layout tab: state sidebar, OLED strip preview, widget inspector & action editor
+│   └── Tests/
+│       ├── TestSupport.swift           # Shared assertion, run-loop, temp-dir & WidgetContext helpers
+│       ├── ConfigTests.swift           # Default config, validation, hot-reload, save/flush & AppConfig mutations
+│       ├── StateManagerTests.swift     # 5-layer priority stack, wildcard/appName rules, peek & toggleNative
+│       ├── TelemetryTests.swift        # Decoding, staleness, autoColor, file/command byte-diffing & FileWatcher
+│       ├── CatalogAndSystemTests.swift # PixelShifter, stepped fallback, WidgetCatalog & diagnostics
+│       ├── Pass5Tests.swift            # Idle-dim decision, overlay poll schedule, clock alignment & corner metrics
+│       └── TestMain.swift              # @main entry point running all suites
 ├── config/
 │   └── default-config.json             # Canonical default config (bundled into app Resources on build)
 ├── examples/
@@ -150,10 +158,10 @@ Supported actions:
 Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 
 * **`VolumeService` (CoreAudio):** Reads/writes `VirtualMainVolume` and `kAudioDevicePropertyMute` on the default output device, auto-unmutes when scrubbing up while muted, registers live `AudioObjectPropertyListenerBlock`s only while subscribed, with stepped NX key fallback (`SystemKeyPoster.postSteppedFallback`).
-* **`PolledLevelService`:** Shared subscriber/2s-polling/stepped-fallback base class for hardware brightness services.
-* **`BrightnessService` (DisplayServices):** Runtime `dlopen` of `DisplayServicesGetBrightness` / `DisplayServicesSetBrightness` targeting the built-in display (`CGDisplayIsBuiltin`), with NX key fallback.
+* **`PolledLevelService`:** Shared subscriber/coalesced-polling/stepped-fallback base class for hardware brightness services, pauseable during idle dim.
+* **`BrightnessService` (DisplayServices):** Runtime `dlopen` of `DisplayServicesGetBrightness` / `DisplayServicesSetBrightness` targeting the cached built-in display (`CGDisplayIsBuiltin`, invalidated on screen parameter changes), with NX key fallback.
 * **`KeyboardBrightnessService` (CoreBrightness):** Runtime `dlopen` of `KeyboardBrightnessClient` (`brightnessForKeyboard:` / `setBrightness:forKeyboard:`) with unavailable (`< 0`) guard and NX key fallback.
-* **`BatteryService` (IOKit.ps):** Reads percentage, charging state, and AC power status on demand.
+* **`BatteryService` & `BatteryPowerSourceMonitor` (IOKit.ps):** Reads percentage, charging state, and AC power status on demand, with event-driven `IOPSNotificationCreateRunLoopSource` notifications (60s coalesced timer fallback).
 * **`SystemKeyPoster`:** Posts synthetic `CGEvent` keyboard events, NX system-defined media keys, and accumulated stepped fallbacks.
 
 ---
@@ -167,8 +175,8 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 | `brightness` | Same 3 styles (`expand`, `pill`, `bar`) for built-in display brightness | `style`, `expandedWidth`, `fillStyle`, `showBar`, `showPercent`, `barWidth`, `tapAction` (`"toggle"`), `iconSize` |
 | `kbBrightness` | Same 3 styles (`expand`, `pill`, `bar`) for keyboard backlight | Same as `brightness` |
 | `media` | `grouped` (unified 3-segment capsule), `full` (3 separate pills), or default compact play/pause + swipe | `style`, `segmentWidth`, `iconSize` |
-| `clock` | Monospaced `NSTextField` refreshed every 5s | `format` (default `"HH:mm"`), `fontSize` |
-| `battery` | Dynamic SF Symbol + `%`, color-coded charging/low, cleanly detaches when hidden | `onlyOnBattery`, `hideWhenFull` |
+| `clock` | Monospaced `NSTextField` aligned to minute boundaries (1s when seconds shown) | `format` (default `"HH:mm"`), `fontSize` |
+| `battery` | Dynamic SF Symbol + `%`, color-coded charging/low, event-driven IOKit updates, cleanly detaches when hidden | `onlyOnBattery`, `hideWhenFull` |
 | `button` | `PillLabel` with SF Symbol and/or text | `label`, `symbol`, `minWidth`, `iconSize` |
 | `stateButton` | `PillLabel` highlighted when `target` is active | `label`, `symbol`, `target`, `minWidth`, `iconSize` |
 | `label` | Static text/symbol display | `text`, `symbol`, `fontSize` |
@@ -201,19 +209,20 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 - [x] Unified icon system: menu bar template glyph (with error/warning dot), Control Strip tray icon, compiled `AppIcon.icns`.
 - [x] `TelemetryWidget` (`file` + `command` modes, multi-segment payloads, staleness, `autoColor`) + `examples/mock-ai-usage.sh` & `examples/disk-free.sh`.
 
-### Hardening & Feature Passes 1–4
+### Hardening & Feature Passes 1–5
 - [x] **Pass 1:** Fixed lifecycle cleanup, muted downward scrub edge case, state override handling, and telemetry pipe race/timeout cleanup.
 - [x] **Pass 2:** Extracted shared `FileWatcher`, `PolledLevelService`, and unified `ScrubControlWidget`; added `systemOverlay` screenshot yield; expanded `scripts/test.sh` and added `scripts/install.sh`.
 - [x] **Pass 3 (Phase 3):** Enforced `-swift-version 6` strict concurrency in `build.sh` & `test.sh` (`@MainActor PrivateTB`); fixed `toggleNative()` from app-rule `native`, `TelemetryWidget` identical-bytes rewrite staleness refresh, and `ActionRunner.runShell` stdio/`PATH` hygiene; extracted `ScreenshotOverlayMonitor.swift`; added `.gitignore` and untracked `build/`; expanded `scripts/test.sh` across `ConfigStore`, `StateManager`, `TelemetryWidget`, and `FileWatcher`.
 - [x] **Pass 4:** Added native SwiftUI **Settings…** & Visual Layout Editor (`SettingsWindowController`, `SettingsModel`, 4 modular tabs), `SMAppService` Launch at Login (`LaunchAtLogin.swift`), metadata-driven `WidgetCatalog.swift`, generalized `ConfigStore.save(_:)` / debounced `applyAndScheduleSave` / `AppConfig` mutation helpers, and Pass 4 unit checks in `scripts/test.sh`.
+- [x] **Pass 5:** Fixed HID-aware idle-dim wake loop and clean Control Strip tray teardown; added universal timer coalescing (`timer.tolerance`), minute-aligned `ClockWidget`, event-driven `BatteryPowerSourceMonitor` (IOKit), pause-aware `PolledLevelService` with `BrightnessService` display ID caching, zero-resident-polling `ScreenshotOverlayMonitor`, `TelemetryWidget` command-mode byte-diffing, Settings UI `NSConvolutionOverride1` corner-radius respect, and modular `app/Tests/` suite.
 
 ---
 
 ## 9. Roadmap
 
-### Planned Multi-Pass Sequence (Post-Pass 4)
-With Pass 4 shipping the in-app Settings & Visual Layout Editor on top of strict Swift 6 concurrency, the remaining roadmap is sequenced across three focused passes:
-* **Pass 5 — Power, Optimization & Hygiene:** Timer coalescing (`timer.tolerance`), `ScreenshotOverlayMonitor` resident-polling optimization, `TelemetryWidget` command byte-diffing, idle-dim wake loop fix, `PrivateTB.removeTrayItem` teardown, `BrightnessService` display caching, and moving embedded tests into `app/Tests/`.
+### Planned Multi-Pass Sequence (Post-Pass 5)
+With Pass 5 shipping power/efficiency optimizations, lifecycle hygiene, Settings compositor corner respect, and the modular `app/Tests/` suite, two passes remain in the current sequence:
+* **Pass 5 (shipped):** Power, Optimization, Hygiene & Settings Compositor Corner Respect.
 * **Pass 6 — External IPC & CLI (`tbc`):** Local control for state switching, live widget/telemetry pushes, status inspection, and tmux/Neovim/Raycast integration.
 * **Pass 7 — Rich Built-In Widgets & `controls` Tab Overhaul:** Now Playing, audio output / mic-mute switcher, App Dock, Pomodoro timer, and real AI quota / git status providers—replacing the redundant sliders currently on the `controls` tab.
 

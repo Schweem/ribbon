@@ -64,11 +64,13 @@ final class PixelShifter {
     private func syncTimer() {
         let shouldRun = isEnabled && !isPaused
         if shouldRun && timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.advance()
                 }
             }
+            t.tolerance = min(15.0, interval * 0.25)
+            timer = t
         } else if !shouldRun, let existing = timer {
             existing.invalidate()
             timer = nil

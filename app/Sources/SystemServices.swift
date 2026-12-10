@@ -363,16 +363,30 @@ final class VolumeService {
 @MainActor
 class PolledLevelService {
     private(set) var level: Float = 0.5
+    private(set) var isPaused = false
     private var subscribers: [UUID: (Float) -> Void] = [:]
     private var pollTimer: Timer?
     private var fallbackDeltaAccumulator: Float = 0
+
+    var hasSubscribers: Bool { !subscribers.isEmpty }
+
+    func setPaused(_ paused: Bool) {
+        guard isPaused != paused else { return }
+        isPaused = paused
+        if paused {
+            stopPolling()
+        } else if !subscribers.isEmpty {
+            refresh()
+            startPolling()
+        }
+    }
 
     func addSubscriber(_ id: UUID, handler: @escaping (Float) -> Void) {
         let wasEmpty = subscribers.isEmpty
         subscribers[id] = handler
         refresh()
         handler(level)
-        if wasEmpty {
+        if wasEmpty && !isPaused {
             startPolling()
         }
     }
@@ -417,11 +431,13 @@ class PolledLevelService {
 
     private func startPolling() {
         guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refresh()
             }
         }
+        t.tolerance = 0.5
+        pollTimer = t
     }
 
     private func stopPolling() {
@@ -456,13 +472,53 @@ final class BrightnessService: PolledLevelService {
         return unsafeBitCast(sym, to: SetBrightnessFn.self)
     }()
 
+    private var cachedDisplayID: CGDirectDisplayID?
+    private var screenObserver: NSObjectProtocol?
+
     var brightness: Float { level }
 
     func setBrightness(_ value: Float) {
         setLevel(value)
     }
 
-    private static func targetDisplayID() -> CGDirectDisplayID {
+    func invalidateCachedDisplayID() {
+        cachedDisplayID = nil
+    }
+
+    override func addSubscriber(_ id: UUID, handler: @escaping (Float) -> Void) {
+        if screenObserver == nil {
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.invalidateCachedDisplayID()
+                    self?.refresh()
+                }
+            }
+        }
+        super.addSubscriber(id, handler: handler)
+    }
+
+    override func removeSubscriber(_ id: UUID) {
+        super.removeSubscriber(id)
+        if !hasSubscribers, let observer = screenObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenObserver = nil
+        }
+    }
+
+    private func targetDisplayID() -> CGDirectDisplayID {
+        if let cachedDisplayID {
+            return cachedDisplayID
+        }
+        let resolved = Self.resolveTargetDisplayID()
+        cachedDisplayID = resolved
+        return resolved
+    }
+
+    private static func resolveTargetDisplayID() -> CGDirectDisplayID {
         var count: UInt32 = 0
         guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else {
             return CGMainDisplayID()
@@ -477,12 +533,23 @@ final class BrightnessService: PolledLevelService {
     override func readHardwareLevel() -> Float? {
         guard let getFn = Self.getFn else { return nil }
         var current: Float = level
-        return getFn(Self.targetDisplayID(), &current) == 0 ? current : nil
+        if getFn(targetDisplayID(), &current) == 0 {
+            return current
+        }
+        invalidateCachedDisplayID()
+        if getFn(targetDisplayID(), &current) == 0 {
+            return current
+        }
+        return nil
     }
 
     override func writeHardwareLevel(_ value: Float) -> Bool {
         guard let setFn = Self.setFn else { return false }
-        return setFn(Self.targetDisplayID(), value) == 0
+        if setFn(targetDisplayID(), value) == 0 {
+            return true
+        }
+        invalidateCachedDisplayID()
+        return setFn(targetDisplayID(), value) == 0
     }
 }
 
@@ -660,5 +727,52 @@ enum BatteryService {
             return BatteryState(percentage: pct, isCharging: isCharging, isPluggedIn: isPluggedIn)
         }
         return nil
+    }
+}
+
+@MainActor
+final class BatteryPowerSourceMonitor {
+    private final class CallbackBox {
+        var onChange: (@MainActor () -> Void)?
+        init(_ onChange: @escaping @MainActor () -> Void) {
+            self.onChange = onChange
+        }
+    }
+
+    private var runLoopSource: CFRunLoopSource?
+    private var retainedBox: Unmanaged<CallbackBox>?
+
+    func start(onChange: @escaping @MainActor () -> Void) -> Bool {
+        stop()
+        let box = CallbackBox(onChange)
+        let unmanaged = Unmanaged.passRetained(box)
+        let callback: IOPowerSourceCallbackType = { context in
+            guard let context else { return }
+            MainActor.assumeIsolated {
+                let box = Unmanaged<CallbackBox>.fromOpaque(context).takeUnretainedValue()
+                box.onChange?()
+            }
+        }
+        guard let source = IOPSNotificationCreateRunLoopSource(callback, unmanaged.toOpaque())?.takeRetainedValue() else {
+            unmanaged.release()
+            return false
+        }
+        retainedBox = unmanaged
+        runLoopSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        return true
+    }
+
+    func stop() {
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            CFRunLoopSourceInvalidate(source)
+            runLoopSource = nil
+        }
+        if let unmanaged = retainedBox {
+            unmanaged.takeUnretainedValue().onChange = nil
+            unmanaged.release()
+            retainedBox = nil
+        }
     }
 }

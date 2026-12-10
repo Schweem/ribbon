@@ -17,7 +17,7 @@ Inspired by [touchbar-layers](../touchbar-layers/README.md), TouchBar Canvas pro
 # Pass --configure-touchbar to ensure macOS Control Strip is enabled for Native/Quit
 ./scripts/install.sh
 
-# Run unit checks (compiled with -swift-version 6)
+# Run modular unit test suites in app/Tests/ (compiled with -swift-version 6)
 ./scripts/test.sh
 ```
 
@@ -81,7 +81,13 @@ Add file-watched or command-polled JSON status/gauge tiles without any external 
 
 > **Dev note:** Ad-hoc signing (`codesign --sign -`) changes the binary hash on every rebuild and can invalidate macOS Accessibility grants until re-enabled. To keep Accessibility grants across rebuilds, create a persistent self-signed code-signing certificate named `TouchBar Canvas Dev` in **Keychain Access → Certificate Assistant → Create a Certificate…** (Identity Type: Self Signed Root, Certificate Type: Code Signing) — `scripts/build.sh` will automatically pick it up (or set `TBC_SIGN_IDENTITY`).
 
+## Power & Efficiency
+
+- **Event-driven updates:** Battery uses IOKit power-source run-loop notifications, the clock aligns to minute boundaries (1s only when displaying seconds), and `ScreenshotOverlayMonitor` drops to zero resident polling when idle with Accessibility granted.
+- **Coalesced timers & idle hygiene:** Active timers set `timer.tolerance` for macOS CPU coalescing; HID-aware idle dimming avoids false dims while typing/mousing and pauses hardware brightness polling while dimmed; brightness display IDs are cached across polls and refreshed on display changes; command-mode telemetry skips redundant JSON decoding/view rebuilds when output bytes are unchanged.
+- **Compositor corner respect:** Settings UI chrome automatically adapts to macOS `NSConvolutionOverride1` corner-radius overrides while keeping OLED Touch Bar previews strictly bound to `theme.cornerRadius`.
+
 ## Architecture & Roadmap
 
-- [SPEC.md](SPEC.md) — Current v1.2 shipped architecture, config schema, services, built-in widgets, telemetry, Settings & Visual Layout Editor, and Pass 5–7 roadmap.
-- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 4 handover spec (shipped).
+- [SPEC.md](SPEC.md) — Current v1.2.1 shipped architecture, config schema, services, built-in widgets, telemetry, Settings & Visual Layout Editor, modular `app/Tests/`, and Pass 6–7 roadmap.
+- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 5 handover spec (shipped).

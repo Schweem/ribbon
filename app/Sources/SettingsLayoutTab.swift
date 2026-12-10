@@ -137,7 +137,7 @@ struct SettingsLayoutTab: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(
-                Capsule()
+                RoundedRectangle(cornerRadius: model.cornerMetrics.radius(8), style: .continuous)
                     .fill(isSelected ? Color.white.opacity(0.22) : tint.opacity(0.14))
             )
             .foregroundStyle(isSelected ? Color.white : tint)
@@ -515,9 +515,9 @@ private struct TouchBarStripPreview: View {
         }
         .frame(height: 48)
         .background(Color.black)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: model.cornerMetrics.radius(10), style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: model.cornerMetrics.radius(10), style: .continuous)
                 .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
         )
         .padding(.horizontal, 14)
@@ -682,7 +682,7 @@ private struct WidgetItemInspector: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(.quaternary)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .clipShape(RoundedRectangle(cornerRadius: model.cornerMetrics.radius(4)))
                         }
                         if let summary = descriptor?.summary {
                             Text(summary)
@@ -797,7 +797,7 @@ private struct WidgetItemInspector: View {
                             .font(.system(.caption, design: .monospaced))
                             .frame(minHeight: 90, maxHeight: 160)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 6)
+                                RoundedRectangle(cornerRadius: model.cornerMetrics.radius(6))
                                     .stroke(.quaternary, lineWidth: 1)
                             )
 

@@ -587,17 +587,48 @@ private final class MediaWidget: TouchBarWidget {
 }
 
 @MainActor
-private final class ClockWidget: TouchBarWidget {
+final class ClockWidget: TouchBarWidget {
     let view: NSView
     private let label = NSTextField(labelWithString: "")
     private let formatter = DateFormatter()
+    private let includesSeconds: Bool
     private var timer: Timer?
+    private var observers: [NSObjectProtocol] = []
+
+    static func formatIncludesSeconds(_ format: String) -> Bool {
+        var inLiteral = false
+        for ch in format {
+            if ch == "'" {
+                inLiteral.toggle()
+                continue
+            }
+            if !inLiteral && (ch == "s" || ch == "S" || ch == "A") {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func nextFireInterval(
+        now: Date,
+        includesSeconds: Bool,
+        calendar: Calendar = .current
+    ) -> TimeInterval {
+        _ = calendar
+        if includesSeconds {
+            return 1.0
+        }
+        let rem = now.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 60)
+        let normalized = rem < 0 ? rem + 60 : rem
+        return max(0.2, (60.0 - normalized) + 0.05)
+    }
 
     init(item: ItemConfig, context: WidgetContext) {
         let format = item.optionString("format") ?? "HH:mm"
         let fontSize = CGFloat(item.optionDouble("fontSize") ?? 17)
         let color = NSColor.fromConfig(item.color) ?? context.theme.foregroundColor
 
+        self.includesSeconds = Self.formatIncludesSeconds(format)
         formatter.dateFormat = format
         label.font = .monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
         label.textColor = color
@@ -608,9 +639,21 @@ private final class ClockWidget: TouchBarWidget {
 
     func mount() {
         update()
-        timer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.update()
+        scheduleNextTick()
+        if observers.isEmpty {
+            let names: [Notification.Name] = [.NSSystemClockDidChange, .NSCalendarDayChanged]
+            for name in names {
+                let obs = NotificationCenter.default.addObserver(
+                    forName: name,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.update()
+                        self?.scheduleNextTick()
+                    }
+                }
+                observers.append(obs)
             }
         }
     }
@@ -618,6 +661,35 @@ private final class ClockWidget: TouchBarWidget {
     func unmount() {
         timer?.invalidate()
         timer = nil
+        for obs in observers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        observers.removeAll()
+    }
+
+    private func scheduleNextTick() {
+        timer?.invalidate()
+        timer = nil
+
+        if includesSeconds {
+            let t = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.update()
+                }
+            }
+            t.tolerance = 0.1
+            timer = t
+        } else {
+            let interval = Self.nextFireInterval(now: Date(), includesSeconds: false)
+            let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.update()
+                    self?.scheduleNextTick()
+                }
+            }
+            t.tolerance = 0.25
+            timer = t
+        }
     }
 
     private func update() {
@@ -637,6 +709,7 @@ private final class BatteryWidget: TouchBarWidget {
     private let hideWhenFull: Bool
     private let defaultColor: NSColor
     private let customColor: NSColor?
+    private let powerMonitor = BatteryPowerSourceMonitor()
     private var timer: Timer?
 
     init(item: ItemConfig, context: WidgetContext) {
@@ -672,14 +745,22 @@ private final class BatteryWidget: TouchBarWidget {
 
     func mount() {
         update()
-        timer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.update()
+        let started = powerMonitor.start { [weak self] in
+            self?.update()
+        }
+        if !started {
+            let t = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.update()
+                }
             }
+            t.tolerance = 10.0
+            timer = t
         }
     }
 
     func unmount() {
+        powerMonitor.stop()
         timer?.invalidate()
         timer = nil
     }

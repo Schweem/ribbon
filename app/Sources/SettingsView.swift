@@ -7,7 +7,7 @@ struct SettingsRootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SettingsTabBar(selectedTab: $model.selectedTab)
+            SettingsTabBar(selectedTab: $model.selectedTab, cornerMetrics: model.cornerMetrics)
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
 
@@ -49,13 +49,15 @@ struct SettingsRootView: View {
 
 private struct SettingsTabBar: View {
     @Binding var selectedTab: SettingsTab
+    let cornerMetrics: SettingsCornerMetrics
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(SettingsTab.allCases) { tab in
                 SettingsTabButton(
                     tab: tab,
-                    isSelected: selectedTab == tab
+                    isSelected: selectedTab == tab,
+                    cornerRadius: cornerMetrics.radius(8)
                 ) {
                     selectedTab = tab
                 }
@@ -80,6 +82,7 @@ private final class TabHoverState: ObservableObject {
 private struct SettingsTabButton: View {
     let tab: SettingsTab
     let isSelected: Bool
+    let cornerRadius: CGFloat
     let action: () -> Void
 
     @StateObject private var hover = TabHoverState()
@@ -98,14 +101,14 @@ private struct SettingsTabButton: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(
                         isSelected
                             ? Color.accentColor.opacity(0.14)
                             : (hover.isHovered ? Color.primary.opacity(0.06) : Color.clear)
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering in

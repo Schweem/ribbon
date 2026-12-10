@@ -212,9 +212,9 @@ struct SettingsAppearanceTab: View {
         .frame(maxWidth: .infinity)
         .frame(height: 44)
         .background(Color.black)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: model.cornerMetrics.radius(8), style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: model.cornerMetrics.radius(8), style: .continuous)
                 .stroke(Color.white.opacity(0.12), lineWidth: 1)
         )
     }

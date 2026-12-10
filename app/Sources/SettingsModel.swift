@@ -1,7 +1,43 @@
 // Observable state bridge between ConfigStore/StateManager and the SwiftUI Settings views.
 
 import Combine
+import CoreGraphics
 import Foundation
+
+struct SettingsCornerMetrics: Equatable, Sendable {
+    static let defaultsKey = "NSConvolutionOverride1"
+    static let baselineWindowRadius: CGFloat = 12.0
+
+    let overrideRadius: CGFloat?
+
+    var scale: CGFloat {
+        guard let overrideRadius else { return 1.0 }
+        return min(1.0, max(0.0, overrideRadius / Self.baselineWindowRadius))
+    }
+
+    func radius(_ base: CGFloat) -> CGFloat {
+        let scaled = max(0.0, base) * scale
+        return (scaled * 2.0).rounded() / 2.0
+    }
+
+    static func current(userDefaults: UserDefaults = .standard) -> SettingsCornerMetrics {
+        guard let raw = userDefaults.object(forKey: defaultsKey) else {
+            return SettingsCornerMetrics(overrideRadius: nil)
+        }
+        let parsed: Double?
+        if let num = raw as? NSNumber {
+            parsed = num.doubleValue
+        } else if let str = raw as? String {
+            parsed = Double(str.trimmingCharacters(in: .whitespacesAndNewlines))
+        } else {
+            parsed = nil
+        }
+        guard let val = parsed, val.isFinite else {
+            return SettingsCornerMetrics(overrideRadius: nil)
+        }
+        return SettingsCornerMetrics(overrideRadius: CGFloat(val))
+    }
+}
 
 enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     case general
@@ -49,6 +85,7 @@ final class SettingsModel: ObservableObject {
     @Published var selectedStateId: String
     @Published var selectedItemIndex: Int?
     @Published var activeStateId: String
+    @Published var cornerMetrics: SettingsCornerMetrics
 
     private var isApplyingLocalEdit = false
     private var axNotificationObserver: NSObjectProtocol?
@@ -77,6 +114,7 @@ final class SettingsModel: ObservableObject {
         self.selectedStateId = current.state(for: current.defaultState)?.id ?? current.states.first?.id ?? ""
         self.selectedItemIndex = nil
         self.activeStateId = stateManager.effectiveStateId
+        self.cornerMetrics = SettingsCornerMetrics.current()
     }
 
     var selectedState: StateConfig? {
@@ -181,6 +219,10 @@ final class SettingsModel: ObservableObject {
         let strip = SystemDiagnostics.controlStripMode
         if controlStripMode != strip {
             controlStripMode = strip
+        }
+        let updatedCorners = SettingsCornerMetrics.current()
+        if cornerMetrics != updatedCorners {
+            cornerMetrics = updatedCorners
         }
     }
 

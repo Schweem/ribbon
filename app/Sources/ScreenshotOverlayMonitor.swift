@@ -3,14 +3,38 @@
 // adaptive polling, and global mouse-up/hotkey rechecks.
 
 import AppKit
+import ApplicationServices
 import Carbon.HIToolbox
 
 @MainActor
 final class ScreenshotOverlayMonitor {
+    struct PollSchedule: Equatable, Sendable {
+        let interval: TimeInterval
+        let tolerance: TimeInterval
+    }
+
     static let bundleIds: Set<String> = [
         "com.apple.screencaptureui",
         "com.apple.screenshot.launcher",
     ]
+
+    static func desiredPollSchedule(
+        isOverlayVisible: Bool,
+        inProbe: Bool,
+        hasRunningProcess: Bool,
+        isAccessibilityTrusted: Bool
+    ) -> PollSchedule {
+        if isOverlayVisible {
+            return PollSchedule(interval: 0.04, tolerance: 0.01)
+        }
+        if inProbe {
+            return PollSchedule(interval: 0.08, tolerance: 0.02)
+        }
+        if hasRunningProcess && !isAccessibilityTrusted {
+            return PollSchedule(interval: 2.0, tolerance: 0.5)
+        }
+        return PollSchedule(interval: 0, tolerance: 0)
+    }
 
     private(set) var isOverlayVisible: Bool = false
     var onOverlayVisibilityChanged: ((Bool) -> Void)?
@@ -50,9 +74,11 @@ final class ScreenshotOverlayMonitor {
     }
 
     func reinstallMonitors() {
-        guard isOverlayVisible else { return }
-        removeOverlayMouseUpMonitor()
-        installOverlayMouseUpMonitor()
+        if isOverlayVisible {
+            removeOverlayMouseUpMonitor()
+            installOverlayMouseUpMonitor()
+        }
+        updateScreenshotWatchTimer(hasRunningProcess: !Self.runningScreenshotPIDs().isEmpty)
     }
 
     func handleAppActivated(bundleId: String?) {
@@ -127,6 +153,10 @@ final class ScreenshotOverlayMonitor {
                 installOverlayMouseUpMonitor()
             } else {
                 removeOverlayMouseUpMonitor()
+                let cooldownDeadline = Date().addingTimeInterval(0.75)
+                if cooldownDeadline > screenshotProbeUntil {
+                    screenshotProbeUntil = cooldownDeadline
+                }
             }
             if notify {
                 onOverlayVisibilityChanged?(overlayVisible)
@@ -165,33 +195,30 @@ final class ScreenshotOverlayMonitor {
 
     private func updateScreenshotWatchTimer(hasRunningProcess: Bool) {
         guard isStarted else { return }
-        let inProbe = Date() < screenshotProbeUntil
-        let desiredInterval: TimeInterval
-        if isOverlayVisible {
-            desiredInterval = 0.04
-        } else if inProbe {
-            desiredInterval = 0.08
-        } else if hasRunningProcess {
-            desiredInterval = 0.40
-        } else {
-            desiredInterval = 0
-        }
+        let schedule = Self.desiredPollSchedule(
+            isOverlayVisible: isOverlayVisible,
+            inProbe: Date() < screenshotProbeUntil,
+            hasRunningProcess: hasRunningProcess,
+            isAccessibilityTrusted: AXIsProcessTrusted()
+        )
 
-        if desiredInterval == 0 {
+        if schedule.interval <= 0 {
             screenshotWatchTimer?.invalidate()
             screenshotWatchTimer = nil
             screenshotWatchInterval = 0
             return
         }
 
-        if screenshotWatchTimer == nil || abs(screenshotWatchInterval - desiredInterval) > 0.01 {
+        if screenshotWatchTimer == nil || abs(screenshotWatchInterval - schedule.interval) > 0.01 {
             screenshotWatchTimer?.invalidate()
-            screenshotWatchInterval = desiredInterval
-            screenshotWatchTimer = Timer.scheduledTimer(withTimeInterval: desiredInterval, repeats: true) { [weak self] _ in
+            screenshotWatchInterval = schedule.interval
+            let t = Timer.scheduledTimer(withTimeInterval: schedule.interval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.syncOverlay(notify: true)
                 }
             }
+            t.tolerance = schedule.tolerance
+            screenshotWatchTimer = t
         }
     }
 

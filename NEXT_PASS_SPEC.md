@@ -1,345 +1,370 @@
-# TouchBar Canvas — Pass 4 Handover Spec (In-App Settings, Launch at Login & Visual Layout Editor)
+# TouchBar Canvas — Pass 5 Handover Spec (Power, Optimization, Hygiene & Compositor Corner Respect)
 
-> **Purpose:** Self-contained implementation spec for a fresh agent session (Hydrogen) to complete **Pass 4**: build a native SwiftUI Settings & Visual Layout Editor window with Launch at Login (`SMAppService`), metadata-driven `WidgetCatalog`, generalized `ConfigStore` persistence with debounced live preview, and unit test coverage.
+> **Purpose:** Self-contained implementation spec for a fresh agent session to complete **Pass 5**: eliminate background polling waste, fix the idle-dim wake loop, add universal timer coalescing and event-driven battery/clock updates, clean up Control Strip teardown and display ID caching, respect macOS `NSConvolutionOverride1` in Settings UI chrome, and extract the test suite into modular `app/Tests/` files.
 >
-> **Roadmap Context:** Pass 4 is the first of a 4-pass sequence agreed for the next milestones:
-> * **Pass 4 (this spec):** In-App Settings, Launch at Login & Visual Layout Editor
-> * **Pass 5:** Power, Optimization & Hygiene (`timer.tolerance`, `ScreenshotOverlayMonitor` resident-polling optimization, `TelemetryWidget` command byte-diffing, idle-dim loop fix, tray teardown cleanup, `app/Tests/` extraction)
+> **Roadmap Context:** Pass 5 is the second of the 4-pass post-v1.1 sequence:
+> * **Pass 4 (shipped):** In-App Settings, Launch at Login & Visual Layout Editor
+> * **Pass 5 (this spec):** Power, Optimization, Hygiene & Settings Compositor Corner Respect
 > * **Pass 6:** External IPC & CLI (`tbc`)
 > * **Pass 7:** Rich Daily-Driver Widgets (Now Playing, Audio Output / Mic Mute, App Dock, Pomodoro, real telemetry providers) replacing the redundant sliders on the `controls` tab
 >
-> **Baseline:** Read [README.md](README.md) and [SPEC.md](SPEC.md) first. The repo sits cleanly at Phase 3 (`5266bfd`) with `./scripts/build.sh` and `./scripts/test.sh` compiling and passing with **0 warnings and 0 errors** under `-swift-version 6`.
+> **Baseline:** Read [README.md](README.md) and [SPEC.md](SPEC.md) first. The repo sits cleanly at Pass 4 (`4a67a40`) with `./scripts/build.sh` and `./scripts/test.sh` compiling and passing with **0 warnings and 0 errors** under `-swift-version 6`.
 
 ---
 
 ## Global Invariants (Do Not Break)
 
-1. **Zero external dependencies.** Keep `./scripts/build.sh` and `./scripts/test.sh` as single `swiftc -swift-version 6` invocations linking only Apple system frameworks (`AppKit`, `SwiftUI`, `Combine`, `ServiceManagement`, `UniformTypeIdentifiers`, etc.) + existing runtime `dlopen` bridges.
+1. **Zero external dependencies.** Keep `./scripts/build.sh` and `./scripts/test.sh` as single `swiftc -swift-version 6` invocations linking only Apple system frameworks + existing runtime `dlopen` bridges. Do not introduce `Package.swift` or third-party dependencies.
 2. **True Swift 6 strict concurrency.** Both `./scripts/build.sh` and `./scripts/test.sh` MUST compile with `-swift-version 6` with **zero warnings and zero errors**.
-3. **Keep `LSUIElement = true`.** The app stays a headless menu-bar accessory (no persistent Dock icon). The Settings window opens cleanly on demand and supports standard keyboard shortcuts (`Cmd+C/V/X/A/Z/W`).
-4. **Backwards-compatible `version: 1` JSON schema.** Settings reads and writes the exact same `AppConfig` JSON schema. Never corrupt or silently drop unknown widget options or existing user customizations in `~/.config/touchbar-canvas/config.json`.
-5. **Never break the live Touch Bar.** Validation warnings appear inline in Settings and in the menu bar without crashing or blanking the Touch Bar.
-6. **Zero idle cost when closed.** Closing the Settings window flushes any pending debounced save and tears down the SwiftUI `NSHostingController` / `SettingsModel` so closed Settings retains no observers or views in the background.
-7. **Keep `ConfigStore` framework-free (`Foundation`-only).** Put SwiftUI/Combine observable bridging in `SettingsModel`, not inside `ConfigStore`, so headless tests stay clean and fast.
+3. **Backwards-compatible `version: 1` JSON schema.** Pass 5 makes **no** breaking or additive changes to `~/.config/touchbar-canvas/config.json`.
+4. **Never break the live Touch Bar.** No regressions to Route B zero-flash state switching, Control Strip tray escape from `native`, OLED pixel shift, or Settings live previews.
+5. **Zero idle cost when Settings is closed.** Keep `SettingsWindowController` tearing down `NSHostingController` / `SettingsModel` on close.
+6. **Accurate OLED Touch Bar previews.** Compositor corner scaling (`NSConvolutionOverride1`) applies ONLY to Settings window chrome containers, never to the simulated Touch Bar pills inside the OLED previews (those must remain strictly bound to `theme.cornerRadius`).
 
 ---
 
-## Step 1 — Generalized Config Persistence & Value Mutation Helpers
+## Step 1 — HID-Aware Idle-Dim Loop Fix & Clean Tray Teardown
 
 ### Problem
-Currently all properties on `AppConfig` and its nested structs in `Config.swift` are immutable `let` constants, and `ConfigStore` only knows how to save via `toggleNativeAppRule(bundleId:)`. Both the Pass 4 Settings UI and Pass 6 IPC need clean value-type mutations, a general atomic `save(_:)`, debounced live-preview saves for sliders, and safe structural state/item editing helpers.
+1. **Idle-dim wake loop:** In `TouchBarHost.swift`, `idleDimTimer` counts down for `timeoutSeconds` regardless of keyboard/mouse activity because `activityWakeMonitors` are only installed *after* dimming. While actively typing or mousing without touching the Touch Bar, the bar dims every `timeoutSeconds` (`0.5s` fade) and immediately wakes on the next keystroke/mouse movement (`0.12s` fade), creating a distracting periodic flash loop.
+2. **Control Strip tray leak on exit:** `TouchBarHost.teardown()` dismisses the system-modal `NSTouchBar` but does not remove `trayItem` via `PrivateTB.removeTrayItem(_:)` or clear `setControlStripPresence(Self.trayId, false)`.
 
 ### Files
-* `app/Sources/Config.swift`
-* `app/Sources/ConfigStore.swift`
-* `app/Sources/TouchBarHost.swift` (clear `userPixelShiftOverride` when config changes `pixelShift.enabled`)
+* `app/Sources/TouchBarHost.swift`
+* `app/Sources/PrivateTB.swift` (already exposes `removeTrayItem` & `setControlStripPresence` — verify no changes needed)
 
 ### Spec
-1. **Mutable value semantics in `Config.swift`:**
-   * Change stored properties on `AppConfig`, `StateConfig`, `ItemConfig`, `ActionConfig`, `PixelShiftConfig`, `IdleDimConfig`, `ThemeConfig`, `AppRuleConfig`, `ModifierPeekConfig`, and `TriggersConfig` from `let` to `var` while keeping all structs `Codable, Equatable, Sendable` and preserving all existing `init` signatures and default parameter values.
-   * Keep `AppConfig.withToggledNativeRule(for:)` working identically.
-   * Add pure, unit-testable structural mutation helpers on `AppConfig`:
-     * `mutating func addState(_ state: StateConfig)`
-     * `mutating func duplicateState(id: String) -> StateConfig?` (generates unique ID like `"\(id)-copy"`, `"\(id)-copy-2"` and `"\(name) Copy"`)
-     * `@discardableResult mutating func deleteState(id: String) -> Bool`: refuses deletion if `states.count <= 1`; removes the state; if `defaultState == id`, reassigns `defaultState` to the first non-native state (or `states[0].id`).
-     * `mutating func renameStateId(from oldId: String, to newId: String) -> Bool`: rejects empty or duplicate IDs; updates `state.id`, `defaultState`, `triggers.appRules`, `triggers.modifierPeeks`, `stateButton` `"target"` options, and `switchState` actions referencing `oldId`.
-     * `mutating func addItem(_ item: ItemConfig, toState stateId: String, at index: Int? = nil)`
-     * `mutating func removeItem(inState stateId: String, at index: Int)`
-     * `mutating func moveItem(inState stateId: String, from sourceIndex: Int, to destinationIndex: Int)`
-     * `mutating func updateItem(inState stateId: String, at index: Int, _ transform: (inout ItemConfig) -> Void)`
-2. **Generalized persistence in `ConfigStore.swift`:**
-   * Add `@discardableResult func save(_ updated: AppConfig) -> Bool`:
-     * Cancels any pending debounced save work item.
-     * Encodes `updated` with `JSONEncoder` (`.prettyPrinted`, `.sortedKeys`, `.withoutEscapingSlashes`).
-     * Writes atomically to `configURL`.
-     * Sets `lastRawData = data` (preventing `FileWatcher` from triggering a redundant reload), updates `currentConfig = updated`, clears `lastError`, updates `lastWarning = Self.validateConfig(updated)`, and invokes `onChange?(updated)`.
-     * On write/encode error: logs to `stderr`, calls `setError(...)`, returns `false`.
-   * Refactor `toggleNativeAppRule(bundleId:)` to simply call `save(updated)`.
-   * Add debounced live-preview saving for continuous controls (e.g., Appearance sliders):
-     * `func applyAndScheduleSave(_ updated: AppConfig, debounceMs: Int = 200)`: immediately updates `currentConfig = updated`, updates `lastWarning`, fires `onChange?(updated)` (so the Touch Bar updates live!), stores `pendingSaveConfig = updated`, and schedules a debounced `DispatchWorkItem` on `.main` to call `save(pending)` after `debounceMs`.
-     * `func flushPendingSave()`: if `pendingSaveConfig` is non-nil, immediately cancels the debounce work item and calls `save(pending)`.
-   * Add `@discardableResult func resetToDefault() -> Bool`: loads bundled `default-config.json` (falling back to `AppConfig.default`) and persists it via `save(_:)`.
-3. **Pixel Shift override sync in `TouchBarHost.swift`:**
-   * In `applyShiftConfig(_ cfg: AppConfig)`, if `cfg.pixelShift?.enabled` changed compared to the last applied config value, clear `userPixelShiftOverride = nil` so toggling Pixel Shift in Settings (or editing `config.json`) immediately takes effect even if the user had previously toggled the menu-bar override. Also consider having the menu bar's "OLED Pixel Shift" item persist via `configStore.save(...)` or keep runtime override cleanly synchronized.
+1. **Pure testable idle-dim decision helper on `TouchBarHost`:**
+   * Define:
+     ```swift
+     enum IdleDimDecision: Equatable, Sendable {
+         case dimNow
+         case reschedule(after: TimeInterval)
+     }
+     ```
+   * Add:
+     ```swift
+     static func nextIdleDimDecision(
+         timeout: TimeInterval,
+         hidIdle: TimeInterval,
+         touchIdle: TimeInterval
+     ) -> IdleDimDecision
+     ```
+     * Clamp `hidIdle = max(0, hidIdle)` and `touchIdle = max(0, touchIdle)`.
+     * Compute `effectiveIdle = min(hidIdle, touchIdle)` (so either normal keyboard/mouse/trackpad input OR direct Touch Bar touch counts as user activity).
+     * If `effectiveIdle + 0.5 >= timeout`, return `.dimNow`.
+     * Otherwise return `.reschedule(after: max(1.0, timeout - effectiveIdle))`.
+2. **HID-aware idle-dim scheduling in `TouchBarHost`:**
+   * Add `private var lastTouchBarInteractionAt: Date = Date()`.
+   * Update `noteUserInteraction()`:
+     * Set `lastTouchBarInteractionAt = Date()`.
+     * Remove `activityWakeMonitors`.
+     * If `isDimmed`: set `isDimmed = false`, unpause `brightnessService.setPaused(false)` and `kbBrightnessService.setPaused(false)` (see Step 2), and animate `rootContainer.alphaValue = 1.0` (`0.12s`).
+     * Call `resetIdleDimTimer()`.
+   * Refactor `resetIdleDimTimer(delay: TimeInterval? = nil)`:
+     * Invalidate any existing `idleDimTimer`.
+     * Guard `dimConfig.enabled`, `dimConfig.timeoutSeconds > 0`, `bar != nil`; otherwise restore `alphaValue = 1.0`, `isDimmed = false`, unpause brightness services, and return.
+     * Schedule one-shot `idleDimTimer` for `let wait = max(1.0, delay ?? dimConfig.timeoutSeconds)` with `tolerance = min(5.0, wait * 0.1)`.
+     * When the timer fires:
+       * Query `let hidIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .anyInputEventType)` (zero-overhead system idle check; requires no Accessibility permission).
+       * Compute `let touchIdle = Date().timeIntervalSince(lastTouchBarInteractionAt)`.
+       * Switch on `Self.nextIdleDimDecision(timeout: dimConfig.timeoutSeconds, hidIdle: hidIdle, touchIdle: touchIdle)`:
+         * `.reschedule(let remaining)`: call `resetIdleDimTimer(delay: remaining)` — do **not** dim!
+         * `.dimNow`: set `isDimmed = true`, pause `brightnessService.setPaused(true)` and `kbBrightnessService.setPaused(true)`, call `installActivityWakeMonitors()`, and animate `rootContainer.alphaValue` to `CGFloat(max(0.15, min(1.0, dimConfig.dimAlpha)))` (`0.5s`).
+   * Ensure `apply()` (both native branch and custom branch), `handleSleep()`, and `teardown()` leave `brightnessService` and `kbBrightnessService` cleanly unpaused when leaving dimmed state (note: `unmountAll()` already removes subscribers and stops polling when native/sleeping).
+3. **Clean Control Strip tray teardown in `TouchBarHost.teardown()`:**
+   * Pause `pixelShifter.setPaused(true)`.
+   * After dismissing `bar`, if `let trayItem`:
+     ```swift
+     PrivateTB.setControlStripPresence(Self.trayId, false)
+     PrivateTB.removeTrayItem(trayItem)
+     self.trayItem = nil
+     ```
 
 ---
 
-## Step 2 — Metadata-Driven `WidgetCatalog`
+## Step 2 — Timer Coalescing, Event-Driven Battery/Clock & Brightness Display Caching
 
 ### Problem
-The Layout Editor needs to display a categorized widget palette and a clean, typed inspector for widget `options`—without hardcoding bespoke forms for every widget so Pass 7's future widgets slot in with minimal effort, and without ever clobbering unknown/custom option keys.
+1. Every `Timer.scheduledTimer` across the app currently leaves `timer.tolerance == 0`, preventing macOS from coalescing CPU wakeups.
+2. `ClockWidget` wakes every `5.0s` (720 wakeups/hr) even when displaying `"HH:mm"`, and can lag up to 5 seconds behind the minute rollover.
+3. `BatteryWidget` polls `IOPSCopyPowerSourcesInfo()` every `30.0s` instead of listening to IOKit's power source run-loop notification.
+4. `PolledLevelService` (`BrightnessService` & `KeyboardBrightnessService`) polls hardware every `2.0s` even while the Touch Bar is idle-dimmed, and `BrightnessService` re-enumerates `CGGetOnlineDisplayList` on every poll/scrub.
 
 ### Files
-* **New:** `app/Sources/WidgetCatalog.swift`
-* **Edit (optional small touch):** `app/Sources/WidgetCore.swift` (if exposing registered type list for testing)
+* `app/Sources/PixelShift.swift`
+* `app/Sources/StockWidgets.swift`
+* `app/Sources/SystemServices.swift`
 
 ### Spec
-1. Define clean `Sendable` metadata types in `app/Sources/WidgetCatalog.swift`:
-   * `enum WidgetCategory: String, CaseIterable, Identifiable, Sendable`:
-     * `hardware` ("Hardware"), `media` ("Media"), `info` ("Info & Status"), `actions` ("Buttons & States"), `telemetry` ("Telemetry"), `layout` ("Layout")
-   * `enum WidgetOptionKind: Equatable, Sendable`:
-     * `.string(placeholder: String)`
-     * `.symbol` (SF Symbol name)
-     * `.bool`
-     * `.number(min: Double, max: Double, step: Double, unit: String?)`
-     * `.enumeration(options: [(value: String, label: String)])` (or simple `[String]` + display formatter)
-     * `.stateId` (populated from `config.states`)
-     * `.filePath` (path string + file picker button)
-   * `struct WidgetOptionSpec: Equatable, Identifiable, Sendable`:
-     * `var id: String { key }`
-     * `let key: String`
-     * `let label: String`
-     * `let kind: WidgetOptionKind`
-     * `let defaultValue: JSONValue?`
-     * `let help: String?`
-   * `struct WidgetDescriptor: Equatable, Identifiable, Sendable`:
-     * `var id: String { type }`
-     * `let type: String`
-     * `let aliases: [String]` (e.g., `["meter"]` on `telemetry`)
-     * `let displayName: String`
-     * `let symbol: String` (SF Symbol for palette & strip preview)
-     * `let category: WidgetCategory`
-     * `let summary: String`
-     * `let supportsWidth: Bool`
-     * `let supportsColor: Bool`
-     * `let supportsBackground: Bool`
-     * `let supportsGestures: Bool`
-     * `let defaultItem: ItemConfig`
-     * `let options: [WidgetOptionSpec]`
-2. Populate `enum WidgetCatalog` with descriptors for **every built-in item type** matching `StockWidgets.swift`, `TelemetryWidget.swift`, and `TouchBarHost.swift`:
-   * `brightness` (`style`: `expand`/`pill`/`bar`, `expandedWidth`, `fillStyle`: `fill`/`line`, `showBar`, `showPercent`, `barWidth`, `tapAction`: `""`/`toggle`, `iconSize`)
-   * `kbBrightness` (same options as `brightness`)
-   * `volume` (`style`: `expand`/`pill`/`bar`, `expandedWidth`, `fillStyle`: `fill`/`line`, `showBar`, `showPercent`, `barWidth`, `tapAction`: `""`/`mute`, `iconSize`)
-   * `media` (`style`: `grouped`/`full`/`compact`, `segmentWidth`, `iconSize`; `supportsGestures: false`)
-   * `esc` (`label`, `minWidth`; `supportsGestures: false`)
-   * `clock` (`format`, `fontSize`; `supportsGestures: true`)
-   * `battery` (`onlyOnBattery`, `hideWhenFull`; `supportsGestures: true`)
-   * `button` (`label`, `symbol`, `minWidth`, `iconSize`; `supportsGestures: true`)
-   * `stateButton` (`label`, `symbol`, `target` as `.stateId`, `minWidth`, `iconSize`; `supportsGestures: true`)
-   * `label` (`text`, `symbol`, `fontSize`; `supportsGestures: true`)
-   * `telemetry` (alias `meter`; `source`: `file`/`command`, `path` as `.filePath`, `command`, `intervalSeconds`, `timeoutSeconds`, `staleAfterSeconds`, `placeholder`, `barWidth`, `autoColor`: `""`/`remaining`/`used`, `iconSize`; `supportsGestures: true`)
-   * `spacer` (`width` numeric option; `supportsWidth: true`, `supportsColor: false`, `supportsBackground: false`, `supportsGestures: false`)
-   * `flexibleSpace` (`supportsWidth: false`, `supportsColor: false`, `supportsBackground: false`, `supportsGestures: false`)
-3. Provide helpers:
-   * `static let all: [WidgetDescriptor]`
-   * `static func descriptor(for type: String) -> WidgetDescriptor?` (matches primary `type` or any entry in `aliases`)
-   * `static func displayTitle(for item: ItemConfig) -> String` (concise label for the visual Touch Bar strip preview, e.g., button label, stateButton label/target, clock `"12:34"`, battery `"85%"`, telemetry placeholder/label, or descriptor `displayName`)
-   * `static func displaySymbol(for item: ItemConfig) -> String?` (item's custom `symbol` option if set, else descriptor `symbol`)
+1. **`PixelShifter` (`PixelShift.swift`):**
+   * In `syncTimer()`, set `timer.tolerance = min(15.0, interval * 0.25)`.
+2. **Minute-aligned `ClockWidget` (`StockWidgets.swift`):**
+   * Make `ClockWidget` `internal` (or expose pure static helpers on an internal helper type / `ClockWidget`) so unit tests can test it directly:
+     * `static func formatIncludesSeconds(_ format: String) -> Bool`:
+       * Scan characters of `format`, toggling `inLiteral` on single quotes (`'`, handling escaped `''`).
+       * Outside quoted literals, return `true` if any character is `"s"`, `"S"`, or `"A"`; otherwise `false`.
+     * `static func nextFireInterval(now: Date, includesSeconds: Bool, calendar: Calendar = .current) -> TimeInterval`:
+       * If `includesSeconds`: return `1.0`.
+       * Otherwise: compute seconds into the current minute (`now.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)` — handle negative/sub-second safely via `let rem = now.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 60); let normalized = rem < 0 ? rem + 60 : rem; return max(0.2, (60.0 - normalized) + 0.05)`). Adding a tiny `+0.05s` cushion guarantees `DateFormatter` always formats the new minute on wakeup.
+   * Scheduling behavior in `ClockWidget`:
+     * On `mount()`: call `update()`, schedule the next tick, and register `NotificationCenter.default` observers for `NSNotification.Name.NSSystemClockDidChange` and `NSNotification.Name.NSCalendarDayChanged` (both call `update()` + reschedule).
+     * When `includesSeconds == true`: repeating `1.0s` timer with `tolerance = 0.1`.
+     * When `includesSeconds == false`: one-shot timer scheduled for `nextFireInterval(now: Date(), includesSeconds: false)` with `tolerance = 0.25`; on fire, call `update()` and schedule the next minute-aligned one-shot timer (zero drift, ~60 wakeups/hr instead of 720/hr, and crisp rollover right at `:00`).
+     * On `unmount()`: invalidate `timer` and remove clock/day notification observers.
+3. **Event-driven `BatteryWidget` (`SystemServices.swift` & `StockWidgets.swift`):**
+   * Add a small `@MainActor final class BatteryPowerSourceMonitor` in `SystemServices.swift`:
+     * Uses `IOPSNotificationCreateRunLoopSource(callback, context)` with a `@convention(c)` callback and a retained/weak-box `Unmanaged` context (zero Swift 6 concurrency warnings, safe teardown with `CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)` + `CFRunLoopSourceInvalidate(source)`).
+     * Expose `func start(onChange: @escaping @MainActor () -> Void) -> Bool` (returns `true` if the run-loop source was created and attached, `false` if unavailable) and `func stop()`.
+     * Ensure `deinit` or `stop()` cleans up the `CFRunLoopSource` and `Unmanaged` box without leaks or use-after-free.
+   * In `BatteryWidget`:
+     * On `mount()`: call `update()`, start `BatteryPowerSourceMonitor { [weak self] in self?.update() }`.
+     * Only if `monitor.start(...)` returns `false`, start a fallback `60.0s` repeating timer with `tolerance = 10.0`.
+     * On `unmount()`: stop `monitor` and invalidate fallback `timer`.
+4. **Pause-aware `PolledLevelService` (`SystemServices.swift`):**
+   * Add `private(set) var isPaused = false`.
+   * Add `func setPaused(_ paused: Bool)`:
+     * Guard `isPaused != paused`.
+     * Set `isPaused = paused`.
+     * If `paused`: call `stopPolling()`.
+     * Else if `!subscribers.isEmpty`: call `refresh()` immediately, then `startPolling()`.
+   * In `addSubscriber`: only call `startPolling()` if `!isPaused`.
+   * In `startPolling()`: set `timer.tolerance = 0.5` on the `2.0s` `pollTimer`.
+5. **Display ID caching in `BrightnessService` (`SystemServices.swift`):**
+   * Add `private var cachedDisplayID: CGDirectDisplayID?` and `private var screenObserver: NSObjectProtocol?`.
+   * Add `private func targetDisplayID() -> CGDirectDisplayID`: returns `cachedDisplayID` if set, otherwise resolves via `Self.resolveTargetDisplayID()`, caches it, and returns it.
+   * Add `func invalidateCachedDisplayID()` setting `cachedDisplayID = nil`.
+   * Observe `NSApplication.didChangeScreenParametersNotification` on `.main` (registered on first `addSubscriber` / `startPolling` or `init`, cleaned up appropriately; simplest is registering in `init` since `BrightnessService` is a singleton owned by `TouchBarHost`, or lazily when subscribers > 0 and removing when subscribers == 0 to preserve lifecycle hygiene): when display configuration changes, call `invalidateCachedDisplayID()` and `refresh()`.
+   * In `readHardwareLevel()` and `writeHardwareLevel(_:)`:
+     * Try `getFn`/`setFn` with `targetDisplayID()`.
+     * If the call fails (non-zero return), call `invalidateCachedDisplayID()` and retry once with the freshly resolved ID before returning `nil`/`false`.
 
 ---
 
-## Step 3 — Launch at Login & System Diagnostics Helper
+## Step 3 — `ScreenshotOverlayMonitor` Resident-Polling Optimization
 
 ### Problem
-Users have no in-app way to start TouchBar Canvas automatically at login or inspect Accessibility / Control Strip readiness in one place.
+On modern macOS, `com.apple.screencaptureui` frequently remains resident in memory indefinitely after the user takes a single screenshot. Currently `ScreenshotOverlayMonitor.updateScreenshotWatchTimer` falls into `else if hasRunningProcess { desiredInterval = 0.40 }`, calling `CGWindowListCopyWindowInfo` 2.5 times per second for the remainder of the session even with zero screenshot UI on screen.
 
 ### Files
-* **New:** `app/Sources/LaunchAtLogin.swift`
+* `app/Sources/ScreenshotOverlayMonitor.swift`
 
 ### Spec
-1. Create `@MainActor enum LaunchAtLogin` wrapping `ServiceManagement.SMAppService.mainApp`:
-   * `enum Status: Equatable, Sendable { case enabled, notRegistered, requiresApproval, notFound }`
-   * `static var status: Status` — maps `SMAppService.mainApp.status` cleanly.
-   * `static var isEnabled: Bool { status == .enabled }`
-   * `static var isInstalledInApplications: Bool` — returns `true` if `Bundle.main.bundlePath` starts with `/Applications/` or `~/Applications/` (so the UI can show a helpful non-blocking note when running from a dev `build/` directory).
-   * `static func setEnabled(_ enabled: Bool) -> Result<Status, Error>`:
-     * Calls `try SMAppService.mainApp.register()` when `enabled == true` (skipping if already `.enabled`), or `try SMAppService.mainApp.unregister()` when `enabled == false` (skipping if already `.notRegistered`).
-     * Returns `.success(status)` or `.failure(error)`.
-   * `static func openLoginItemsSettings()` — calls `SMAppService.openSystemSettingsLoginItems()`.
-2. Add a small `@MainActor enum SystemDiagnostics` helper (in the same file or alongside) providing:
-   * `static var isAccessibilityTrusted: Bool { AXIsProcessTrusted() }`
-   * `static var controlStripMode: String?` — reads `UserDefaults(suiteName: "com.apple.touchbar.agent")?.string(forKey: "PresentationModeGlobal")`
-   * `static var isControlStripVisible: Bool` — true when mode is `"appWithControlStrip"` or `"fullControlStrip"`
-   * `static func openAccessibilitySettings()` — opens `x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility`
+1. **Pure testable poll-schedule helper on `ScreenshotOverlayMonitor`:**
+   * Define:
+     ```swift
+     struct PollSchedule: Equatable, Sendable {
+         let interval: TimeInterval
+         let tolerance: TimeInterval
+     }
+
+     static func desiredPollSchedule(
+         isOverlayVisible: Bool,
+         inProbe: Bool,
+         hasRunningProcess: Bool,
+         isAccessibilityTrusted: Bool
+     ) -> PollSchedule
+     ```
+   * Rules:
+     * `isOverlayVisible == true`: `PollSchedule(interval: 0.04, tolerance: 0.01)` (fast exit detection while overlay is on screen).
+     * `inProbe == true`: `PollSchedule(interval: 0.08, tolerance: 0.02)` (short active probe after `Cmd+Shift+3/4/5`, launch, activation, KVO, or post-dismissal cooldown).
+     * `hasRunningProcess && !isAccessibilityTrusted`: `PollSchedule(interval: 2.0, tolerance: 0.5)` (low-cost coalesced fallback ONLY when Accessibility isn't granted to observe `Cmd+Shift+3/4/5`).
+     * Otherwise (`!hasRunningProcess` OR `hasRunningProcess && isAccessibilityTrusted`): `PollSchedule(interval: 0, tolerance: 0)` (**zero resident polling**).
+2. **Post-dismissal cooldown & timer tolerance:**
+   * In `syncOverlay(notify:)`: when `isOverlayVisible` transitions from `true` → `false`, extend `screenshotProbeUntil` by `0.75s` (brief cooldown so rapid back-to-back captures feel instant before polling drops to `0`).
+   * In `updateScreenshotWatchTimer(hasRunningProcess:)`:
+     * Compute `schedule = Self.desiredPollSchedule(isOverlayVisible: isOverlayVisible, inProbe: Date() < screenshotProbeUntil, hasRunningProcess: hasRunningProcess, isAccessibilityTrusted: AXIsProcessTrusted())`.
+     * If `schedule.interval <= 0`: invalidate and clear `screenshotWatchTimer` and `screenshotWatchInterval = 0`.
+     * Otherwise, when creating/replacing `screenshotWatchTimer`, set `timer.tolerance = schedule.tolerance`.
+   * In `reinstallMonitors()` (called by `StateManager.refreshGlobalMonitorsIfNeeded()` whenever Accessibility trust changes): also call `updateScreenshotWatchTimer(hasRunningProcess: !Self.runningScreenshotPIDs().isEmpty)` so granting Accessibility immediately stops any 2s fallback timer.
 
 ---
 
-## Step 4 — Settings Window Host, Menu Integration & Edit Shortcuts
+## Step 4 — `TelemetryWidget` Command-Mode Byte-Diffing & Timer Tolerance
 
 ### Problem
-TouchBar Canvas is an `LSUIElement` accessory app (`app.setActivationPolicy(.accessory)`). Opening a SwiftUI `NSWindow` requires proper app activation, responder-chain Edit menu shortcuts (`Cmd+C/V/X/A/Z/W`) for text fields, and clean teardown on close so idle memory/CPU remain zero when closed.
+1. File mode in `TelemetryWidget.readFile` already compares `lastRawBytes == data` to skip redundant JSON decoding and `NSStackView` teardown/rebuilding, but command mode (`runCommand`) decodes and rebuilds the entire widget view hierarchy on every poll even when stdout bytes are identical.
+2. `pollTimer` and `stalenessTimer` have `tolerance == 0`.
 
 ### Files
-* **New:** `app/Sources/SettingsModel.swift`
-* **New:** `app/Sources/SettingsWindowController.swift`
-* **Edit:** `app/Sources/main.swift`
+* `app/Sources/TelemetryWidget.swift`
 
 ### Spec
-1. **`SettingsModel.swift` (`@MainActor final class SettingsModel: ObservableObject`):**
-   * Holds weak/unowned references to `ConfigStore`, `StateManager`, `TouchBarHost`.
-   * `@Published var config: AppConfig` (initialized from `configStore.currentConfig`).
-   * `@Published var lastError: String?`, `@Published var lastWarning: String?`.
-   * `@Published var launchAtLoginStatus: LaunchAtLogin.Status`, `@Published var launchAtLoginError: String?`.
-   * `@Published var isAccessibilityTrusted: Bool`, `@Published var controlStripMode: String?`.
-   * `@Published var selectedTab: SettingsTab = .general`.
-   * `@Published var selectedStateId: String` (defaults to `config.defaultState`).
-   * `@Published var selectedItemIndex: Int?`.
-   * `@Published var activeStateId: String` (tracks `stateManager.effectiveStateId`).
-   * Sync mechanism:
-     * Provide `func syncFromStore()` called when `ConfigStore` changes externally (e.g., user edits `config.json` in an editor while Settings is open) so UI reflects external edits without infinite write loops (guard `if config != configStore.currentConfig`).
-     * Provide `func syncActiveState(_ stateId: String)` so "Preview on Bar" / active indicator updates live.
-     * Provide `func commitImmediate(_ mutate: (inout AppConfig) -> Void)` → mutates local copy & calls `configStore.save(updated)`.
-     * Provide `func commitDebounced(_ mutate: (inout AppConfig) -> Void)` → mutates local copy & calls `configStore.applyAndScheduleSave(updated)`.
-     * Provide `func refreshSystemStatus()` (refreshes `launchAtLoginStatus`, `isAccessibilityTrusted`, `controlStripMode`).
-     * Provide `func setLaunchAtLogin(_ enabled: Bool)`.
-     * Provide `func previewSelectedStateOnBar()` (calls `stateManager.selectManual(selectedStateId)`).
-     * Provide `func resetConfigToDefault()`.
-2. **`SettingsWindowController.swift` (`@MainActor final class SettingsWindowController: NSObject, NSWindowDelegate`):**
-   * Owns optional `private var window: NSWindow?` and `private var model: SettingsModel?`.
-   * `func show(tab: SettingsTab? = nil)`:
-     * Ensures minimal `NSApp.mainMenu` exists with standard **Edit** (`Undo`, `Redo`, `Cut`, `Copy`, `Paste`, `Select All`) and **Window** (`Close` `Cmd+W`) menu items so keyboard shortcuts work cleanly inside SwiftUI text fields in an accessory app.
-     * If `window` is already open: optionally switches `model?.selectedTab`, calls `model?.refreshSystemStatus()`, brings window forward (`NSApp.activate(ignoringOtherApps: true)` + `window.makeKeyAndOrderFront(nil)`).
-     * Otherwise: creates `SettingsModel`, wraps `SettingsRootView(model: model)` in `NSHostingController`, creates `NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)`, sets `minSize = NSSize(width: 780, height: 540)`, `title = "TouchBar Canvas Settings"`, `isReleasedWhenClosed = false`, `setFrameAutosaveName("TouchBarCanvasSettings")`, `delegate = self`, centers if no saved frame, and shows + activates.
-   * `func notifyConfigChanged()` and `func notifyActiveStateChanged(_ stateId: String)` — forwards to `model` only while open (no-op when closed).
-   * `func windowDidBecomeKey(_:)` — calls `model?.refreshSystemStatus()` (picks up Accessibility or Login Items changes immediately when user returns from System Settings!).
-   * `func windowWillClose(_:)`:
-     * Calls `configStore.flushPendingSave()`.
-     * Sets `window?.contentViewController = nil` and `model = nil` (releasing the entire SwiftUI view hierarchy when closed).
-3. **`main.swift` integration:**
-   * Hold `private lazy var settingsController = SettingsWindowController(configStore: configStore, stateManager: stateManager, host: host)`.
-   * Forward `configStore.onChange`, `onErrorStateChange`, `onWarningStateChange`, and `stateManager.onEffectiveStateChanged` to `settingsController` when open.
-   * Add **"Settings…"** menu item in `populateMenu(_:)` right above "Open Config File", wired to `@objc private func openSettings()`.
-   * Call `configStore.flushPendingSave()` at the start of `teardownAndFlush()`.
+1. **Timer tolerance:**
+   * In `mount()` (`.command` branch): set `pollTimer?.tolerance = min(2.0, interval * 0.15)`.
+   * In `startStalenessTimer()`: set `stalenessTimer?.tolerance = 5.0`.
+2. **Testable command-output byte-diffing:**
+   * Extract internal method on `TelemetryWidget`:
+     ```swift
+     @discardableResult
+     func applyCommandOutput(_ data: Data, now: TimeInterval = Date().timeIntervalSince1970) -> Bool
+     ```
+     * Returns `true` if `renderPayload(_:)` was executed, `false` if skipped (or failed decode).
+     * **Identical-bytes fast path:** If `let lastRawBytes, lastRawBytes == data`, `let payload = lastPayload`:
+       * Update `lastPayloadReceivedAt = now` (a fresh successful command run with unchanged output is still fresh — do **not** let it falsely go stale when `payload.updatedAt == nil`).
+       * Check `let stale = isStale(payload, now: now)`. If `stale != lastRenderedStale`, call `renderPayload(payload, now: now)` and return `true`.
+       * Otherwise return `false` without re-decoding JSON or rebuilding `contentStack`!
+     * **Changed-bytes path:** Decode `TelemetryPayload`:
+       * On success: store `lastRawBytes = data`, `lastPayload = decoded`, `lastPayloadReceivedAt = now`, call `renderPayload(decoded, now: now)`, return `true`.
+       * On decode failure: if `lastPayload == nil`, call `renderPlaceholder()`. Return `false`.
+   * Update `runCommand`'s completion block on `@MainActor` to simply call `self.applyCommandOutput(collected)`.
+   * Update `isStale(_:now:)` / `renderPayload(_:now:)` to accept `now: TimeInterval = Date().timeIntervalSince1970` so unit tests can verify staleness transitions deterministically without sleeping.
 
 ---
 
-## Step 5 — Modular SwiftUI Settings UI (4 Tabs)
+## Step 5 — Settings UI Compositor Corner Radius (`NSConvolutionOverride1`) Respect
 
-Keep the UI modular across focused files so no single view file becomes unwieldy. Target clean, native macOS 15 SwiftUI aesthetics (`Form`, `.formStyle(.grouped)` for settings forms, `HSplitView` / structured layout for the States & Layout editor).
+### Problem
+Users who customize macOS window corner rounding via global defaults (`defaults write -g NSConvolutionOverride1 -float <radius>`, unset to restore) get updated outer `NSWindow` corners automatically, while internal SwiftUI chrome containers inside Settings (`SettingsView`, `SettingsAppearanceTab`, `SettingsLayoutTab`) stay fixed at hardcoded corner radii (`8`, `10`, `6`, `4`, `Capsule()`).
 
 ### Files
-* **New:** `app/Sources/SettingsView.swift` (root container, tab navigation, live config error/warning banner)
-* **New:** `app/Sources/SettingsGeneralTab.swift`
-* **New:** `app/Sources/SettingsAppearanceTab.swift`
-* **New:** `app/Sources/SettingsTriggersTab.swift`
-* **New:** `app/Sources/SettingsLayoutTab.swift` (state list + OLED strip preview + item inspector + action editor)
+* `app/Sources/SettingsModel.swift`
+* `app/Sources/SettingsView.swift`
+* `app/Sources/SettingsAppearanceTab.swift`
+* `app/Sources/SettingsLayoutTab.swift`
 
 ### Spec
+1. **Pure `SettingsCornerMetrics` type (in `SettingsModel.swift`):**
+   ```swift
+   struct SettingsCornerMetrics: Equatable, Sendable {
+       static let defaultsKey = "NSConvolutionOverride1"
+       static let baselineWindowRadius: CGFloat = 12.0
 
-#### 5.1 Root Container (`SettingsView.swift`)
-* `enum SettingsTab: String, CaseIterable, Identifiable`: `.general` ("General", `gearshape`), `.appearance` ("Appearance & OLED", `paintbrush`), `.triggers` ("Rules & Triggers", `bolt.badge.automatic`), `.layout` ("States & Layout", `rectangle.split.3x1`).
-* Uses `TabView(selection: $model.selectedTab)` (or clean segmented/toolbar tabs) hosting the 4 tab views.
-* Displays a compact top banner whenever `model.lastError != nil` (red) or `model.lastWarning != nil` (orange) with the exact message from `ConfigStore`.
+       let overrideRadius: CGFloat?
 
-#### 5.2 Tab 1 — General (`SettingsGeneralTab.swift`)
-* **Startup:**
-  * Toggle: **Launch TouchBar Canvas at Login** bound to `model.setLaunchAtLogin(...)`.
-  * Status row showing current `SMAppService` status (`Enabled`, `Not Enabled`, `Requires Approval in System Settings`, `Unavailable`).
-  * If `.requiresApproval` (or if an error occurred), show an **"Open Login Items…"** button calling `LaunchAtLogin.openLoginItemsSettings()`.
-  * If `!LaunchAtLogin.isInstalledInApplications`, show a subtle info caption noting that Launch at Login works best when installed to `/Applications` via `./scripts/install.sh`.
-* **Behavior:**
-  * **Default State** picker listing all `model.config.states`.
-  * **Manual Override Mode** picker: `Until App Change` (`.untilAppChange`) vs. `Sticky` (`.sticky`) with a brief caption explaining each.
-* **System Status:**
-  * **Accessibility Permission:** green checkmark ("Granted") or orange warning ("Not Granted — needed for Esc, keystrokes & modifier peek") + **"Open Accessibility Settings…"** button.
-  * **Control Strip:** displays current `PresentationModeGlobal` value; if not `appWithControlStrip`/`fullControlStrip`, shows a brief note about running `./scripts/install.sh --configure-touchbar`.
-* **Configuration File:**
-  * Shows `configStore.configURL.path` (selectable/monospaced).
-  * Buttons: **Reveal in Finder**, **Open in Editor**, **Reload from Disk**, and **Reset to Defaults…** (protected by a `.confirmationDialog` / `.alert`).
+       var scale: CGFloat {
+           guard let overrideRadius else { return 1.0 }
+           return min(1.0, max(0.0, overrideRadius / Self.baselineWindowRadius))
+       }
 
-#### 5.3 Tab 2 — Appearance & OLED (`SettingsAppearanceTab.swift`)
-All continuous sliders call `model.commitDebounced` so dragging updates the physical Touch Bar in real time while coalescing disk writes.
-* **Theme Section** (edits `config.theme`, initializing from `ThemeConfig.default` if `nil`):
-  * Pill Height (`20...30`, step `1`, pt)
-  * Corner Radius (`0...15`, step `1`, pt)
-  * Foreground Opacity (`0.20...1.00`, step `0.02`, shown as `%`)
-  * Pill Background Opacity (`0.00...0.50`, step `0.01`, shown as `%`)
-  * Icon Size (`10...22`, step `1`, pt)
-  * Minimum Button Width (`24...120`, step `2`, pt)
-  * Item Spacing (`0...24`, step `1`, pt)
-  * **"Reset Theme to Defaults"** button.
-* **OLED Protection Section:**
-  * **Pixel Shift** toggle (`config.pixelShift.enabled`) + Interval slider/stepper (`10...300` seconds, step `10`).
-  * **Idle Dimming** toggle (`config.idleDim.enabled`) + Timeout (`5...300` seconds, step `5`) + Dimmed Opacity (`0.15...1.00`, step `0.05`, shown as `%`).
+       func radius(_ base: CGFloat) -> CGFloat {
+           let scaled = max(0.0, base) * scale
+           return (scaled * 2.0).rounded() / 2.0
+       }
 
-#### 5.4 Tab 3 — Rules & Triggers (`SettingsTriggersTab.swift`)
-* **App Focus Rules (`config.triggers.appRules`):**
-  * Displays ordered list (top rule wins). Each row allows editing:
-    * Match mode / fields: `bundleId` (e.g., `com.apple.dt.Xcode` or `com.jetbrains.*`) and/or `appName`.
-    * Target state picker (`config.states`).
-    * Up / Down reorder buttons and Delete button.
-  * Footer add controls:
-    * **"+ Add Running App"** `Menu` listing active `.regular` apps from `NSWorkspace.shared.runningApplications` (excluding self).
-    * **"Choose App…"** button opening `NSOpenPanel` filtered to `.application` bundles (reads `Bundle(url:)?.bundleIdentifier` and display name).
-    * **"+ Custom Rule"** button adding an editable blank rule row.
-* **Modifier Peeks (`config.triggers.modifierPeeks`):**
-  * List of rows with Modifier picker (`option`, `control`, `command`, `shift`, `fn`), Target state picker, and Delete button.
-  * **"+ Add Modifier Peek"** button.
-
-#### 5.5 Tab 4 — States & Layout Visual Editor (`SettingsLayoutTab.swift`)
-Two-column workspace (`HSplitView` or fixed-width left sidebar + right editor):
-* **Left Sidebar — States:**
-  * List of `model.config.states` showing `state.name`, `state.id` subtitle, and compact pills for `Default` / `Native` / `Live` (if currently active on the Touch Bar).
-  * Bottom bar: **+** (Add State), Duplicate, Delete (disabled when `states.count <= 1`, confirmation if deleting default state).
-* **Right Area — Selected State Editor:**
-  * **State Header Bar:**
-    * Editable `Name` field, editable `ID` field (validates non-empty & unique; commits via `renameStateId(from:to:)`), `Native (Stock)` toggle, and **"Preview on Bar"** button (switches live Touch Bar to this state).
-  * **If `state.isNative == true`:**
-    * Clean placeholder explaining that native states hand control back to macOS stock Touch Bar + Control Strip, with a button/toggle to switch to a custom layout.
-  * **If custom state (`!state.isNative`):**
-    1. **OLED Visual Touch Bar Strip Preview:**
-       * Pure-black (`Color.black`) rounded Touch Bar preview container (~44–52pt tall) showing all `state.resolvedItems` horizontally using live theme styling (`cornerRadius`, `pillBackgroundAlpha`, `itemSpacing`, resolved `color`/`background`, SF Symbols, labels, `flexibleSpace` rendered as a subtle dashed spring/spacer block, `spacer` as a subtle fixed gap block).
-       * Clicking any item selects it (highlighted teal/accent outline).
-       * Strip toolbar directly beneath/above the strip:
-         * **"+ Add Widget"** popover/menu grouped by `WidgetCategory` from `WidgetCatalog` (inserts after selected item or at end, and selects the newly added item).
-         * **Move Left (`←`)**, **Move Right (`→`)**, **Duplicate**, and **Delete** buttons for the selected item (plus optional SwiftUI drag-reorder if clean and reliable).
-    2. **Selected Item Inspector** (scrollable `Form` below the strip; shows "Select a widget above or click + Add Widget" when none selected):
-       * **Widget Header:** Icon, `descriptor.displayName`, `type` monospace badge, and `descriptor.summary`.
-       * **Layout & Style** (respecting `descriptor.supportsWidth/Color/Background`):
-         * Optional Width toggle + numeric field (clears `item.width = nil` when unchecked).
-         * Foreground Color & Background Color controls: preset swatches (`Default`, `teal`, `green`, `yellow`, `orange`, `red`, `blue`, `purple`, `white`, `clear`) + custom `#RRGGBB` / `#RRGGBBAA` text field with live color dot preview.
-       * **Widget Options (Metadata-Driven):**
-         * Iterates `descriptor.options` and renders native SwiftUI controls for each `WidgetOptionKind` (`.bool` → `Toggle`, `.enumeration` → `Picker`, `.number` → `Stepper`/`TextField` with range, `.string` → `TextField`, `.symbol` → `TextField` + live `Image(systemName:)` preview, `.stateId` → `Picker` over `config.states`, `.filePath` → `TextField` + `Browse…` `NSOpenPanel`).
-         * Setting an option back to empty/default cleanly updates `item.options` (without touching unrelated keys).
-       * **Gestures (`onTap` & `onLongPress`)** (shown when `descriptor.supportsGestures`):
-         * Reusable `ActionEditorView(title:action:states:onChange:)` supporting `"None"` + all 9 actions from `ActionRunner`:
-           * `switchState` (state picker)
-           * `toggleNative`
-           * `keystroke` (`keyCode` numeric field + modifier toggles: Command, Shift, Option, Control)
-           * `mediaKey` (picker: `play`, `next`, `prev`, `mute`, `volUp`, `volDown`, `brightUp`, `brightDown`, `kbBrightUp`, `kbBrightDown`)
-           * `launchApp` (path/bundleId text field + **"Choose App…"** button)
-           * `openURL` (URL text field)
-           * `shell` (command text field)
-           * `lockScreen`
-           * `reloadConfig`
-       * **Extra / Raw JSON Options (`DisclosureGroup`):**
-         * Shows any option keys not covered by `descriptor.options` (or the full `item.options` dictionary as pretty-printed JSON with an "Apply JSON" button and inline parse error), ensuring full power-user escape hatch and zero data loss for custom/future widgets.
+       static func current(userDefaults: UserDefaults = .standard) -> SettingsCornerMetrics {
+           guard let raw = userDefaults.object(forKey: defaultsKey) else {
+               return SettingsCornerMetrics(overrideRadius: nil)
+           }
+           let parsed: Double?
+           if let num = raw as? NSNumber {
+               parsed = num.doubleValue
+           } else if let str = raw as? String {
+               parsed = Double(str.trimmingCharacters(in: .whitespacesAndNewlines))
+           } else {
+               parsed = nil
+           }
+           guard let val = parsed, val.isFinite else {
+               return SettingsCornerMetrics(overrideRadius: nil)
+           }
+           return SettingsCornerMetrics(overrideRadius: CGFloat(val))
+       }
+   }
+   ```
+   * Behavior check:
+     * Unset (`nil`): `scale == 1.0`, every `radius(base)` returns `base` unchanged.
+     * `overrideRadius == 0`: `scale == 0.0`, every `radius(base)` returns `0` (crisp square chrome).
+     * `overrideRadius == 6`: `scale == 0.5`, `10 → 5`, `8 → 4`, `6 → 3`, `4 → 2`.
+     * `overrideRadius > 12` (e.g. `20`): clamped to `scale == 1.0` so small buttons/badges don't over-round.
+     * Negative values: clamped to `0.0`.
+2. **Live refresh on `SettingsModel` (`SettingsModel.swift`):**
+   * Add `@Published var cornerMetrics: SettingsCornerMetrics` initialized via `SettingsCornerMetrics.current()`.
+   * Inside `refreshSystemStatus()` (which already runs on `show()` and `windowDidBecomeKey(_:)`), update:
+     ```swift
+     let updatedCorners = SettingsCornerMetrics.current()
+     if cornerMetrics != updatedCorners {
+         cornerMetrics = updatedCorners
+     }
+     ```
+3. **Apply to Settings UI chrome containers (leaving Touch Bar pill previews independent):**
+   * **`SettingsView.swift`:**
+     * Pass `cornerMetrics: model.cornerMetrics` to `SettingsTabBar` → `SettingsTabButton`.
+     * Use `cornerMetrics.radius(8)` for the tab button background and `contentShape`.
+   * **`SettingsAppearanceTab.swift`:**
+     * Use `model.cornerMetrics.radius(8)` for the outer black OLED preview container's `.clipShape` and `.overlay` stroke (`lines 215–218`).
+     * **Do NOT change** `previewPill(...)`'s `cornerRadius` (stays strictly bound to `theme.cornerRadius`).
+   * **`SettingsLayoutTab.swift`:**
+     * State sidebar pills (`Default` / `Native` / `Live` badges around line 140): replace `Capsule()` with `RoundedRectangle(cornerRadius: model.cornerMetrics.radius(8), style: .continuous)` (renders identically as a pill at `scale == 1.0`, scales smoothly down to square at `0`).
+     * Outer OLED strip preview container clip & border (`lines 518–521`): use `model.cornerMetrics.radius(10)`.
+     * **Do NOT change** items *inside* the OLED strip preview (`flexibleSpace`, `spacer`, widget pills, `bar` slider capsules — they preview the physical Touch Bar geometry and `theme.cornerRadius`).
+     * Inspector widget type badge (`line 685`): use `model.cornerMetrics.radius(4)`.
+     * Inspector Raw JSON `TextEditor` border (`line 800`): use `model.cornerMetrics.radius(6)`.
+   * No new UI controls or status rows needed — silently respects the system override when present.
 
 ---
 
-## Step 6 — Tests, Metadata & Documentation
+## Step 6 — Modular `app/Tests/` Extraction, Pass 5 Unit Tests & Documentation
+
+### Problem
+`scripts/test.sh` currently embeds ~470 lines of Swift inside a heredoc (`cat > /tmp/touchbar-canvas-tests.swift`), making tests hard to browse, edit, lint, or review in git diffs.
 
 ### Files
-* `scripts/test.sh`
-* `app/Info.plist`
-* `SPEC.md`
-* `README.md`
+* **New:**
+  * `app/Tests/TestSupport.swift`
+  * `app/Tests/ConfigTests.swift`
+  * `app/Tests/StateManagerTests.swift`
+  * `app/Tests/TelemetryTests.swift`
+  * `app/Tests/CatalogAndSystemTests.swift`
+  * `app/Tests/Pass5Tests.swift`
+  * `app/Tests/TestMain.swift`
+* **Edit:**
+  * `scripts/test.sh`
+  * `app/Info.plist`
+  * `SPEC.md`
+  * `README.md`
 
 ### Spec
-1. **Expand `scripts/test.sh`** (must continue compiling all `app/Sources/*.swift` except `main.swift` under `-swift-version 6` with **0 warnings and 0 errors**):
-   * **`ConfigStore.save(_:)` & debounced save tests:**
-     * `save(_:)` persists valid JSON atomically, updates `currentConfig`, clears `lastError`, and sets `lastRawData` such that an immediate `reload(force: false)` does not fire `onChange` again.
-     * `applyAndScheduleSave` updates `currentConfig` immediately, and `flushPendingSave()` writes the pending config to disk immediately.
-     * `resetToDefault()` restores valid default config on disk.
-   * **`AppConfig` mutation helper tests:**
-     * `duplicateState(id:)` creates a unique state ID and copies items.
-     * `deleteState(id:)` refuses deleting the last remaining state, and reassigns `defaultState` cleanly when deleting the current default state.
-     * `renameStateId(from:to:)` updates `defaultState`, `appRules`, `modifierPeeks`, `stateButton` targets, and `switchState` actions, and rejects duplicate/empty IDs.
-     * `addItem`, `moveItem`, `updateItem`, and `removeItem` maintain expected ordering and bounds safety.
-   * **`WidgetCatalog` completeness & round-trip tests:**
-     * Every descriptor in `WidgetCatalog.all` (except `flexibleSpace`) builds a non-fallback widget via `WidgetRegistry` (`StockWidgets.registerAll(in:)`).
-     * Every `descriptor.defaultItem` encodes and decodes losslessly through `JSONEncoder` / `JSONDecoder`.
-     * `WidgetCatalog.descriptor(for: "meter")` resolves to the `telemetry` descriptor.
-   * **`LaunchAtLogin` smoke test:**
-     * Reading `LaunchAtLogin.status` and `SystemDiagnostics.controlStripMode` completes cleanly in headless test mode without crashing.
-2. **Version & Docs:**
-   * Bump `CFBundleShortVersionString` in `app/Info.plist` to `1.2.0` (keep `CFBundleVersion` incremented to `2`).
+1. **Extract existing tests cleanly into `app/Tests/`:**
+   * `TestSupport.swift`: `@MainActor enum TestRunner` (or free helpers) providing `check(_ cond: @autoclosure () -> Bool, _ msg: String)` (with file/line reporting on failure), `spinMainRunLoop(maxSeconds:until:)`, `withTempDir(_:)`, and `makeTestWidgetContext(root:)`.
+   * `ConfigTests.swift`: migrates all existing default-config, semantic validation, hot-reload resilience, per-app native rule toggle, color parser, `ConfigStore.save(_:)` / debounced `applyAndScheduleSave` / `flushPendingSave` / `resetToDefault`, and `AppConfig` structural mutation tests.
+   * `StateManagerTests.swift`: migrates all 5-layer priority stack, wildcard/appName matching, `untilAppChange`/`sticky` modes, and `toggleNative()` tests.
+   * `TelemetryTests.swift`: migrates single/multi-segment decoding, staleness, `autoColor`, identical-bytes file rewrite, `FileWatcher` tests, **plus** new command-mode byte-diffing tests:
+     * `applyCommandOutput` renders on first valid payload (`returns true`).
+     * `applyCommandOutput` with identical bytes skips re-render (`returns false`) while advancing `lastPayloadReceivedAt` (verified by checking `isStale` remains `false` after threshold would otherwise have elapsed).
+     * `applyCommandOutput` with changed bytes re-renders (`returns true`).
+     * `applyCommandOutput` with identical bytes after staleness flips (e.g., payload with explicit stale `updatedAt` vs fresh) re-renders (`returns true`).
+   * `CatalogAndSystemTests.swift`: migrates `WidgetCatalog` completeness/round-trip and `LaunchAtLogin`/`SystemDiagnostics` smoke tests.
+   * `Pass5Tests.swift`: dedicated tests for Pass 5 behavior:
+     * **`TouchBarHost.nextIdleDimDecision`:**
+       * Active HID (`hidIdle = 10`, `touchIdle = 60`, `timeout = 60`) → `.reschedule(after: 50)`.
+       * Active Touch Bar (`hidIdle = 90`, `touchIdle = 5`, `timeout = 60`) → `.reschedule(after: 55)`.
+       * Both idle past timeout (`hidIdle = 65`, `touchIdle = 70`, `timeout = 60`) → `.dimNow`.
+       * Within 0.5s boundary (`hidIdle = 59.6`, `touchIdle = 60`, `timeout = 60`) → `.dimNow`.
+       * Minimum reschedule clamp (`hidIdle = 59.2`, `timeout = 60`) → `.reschedule(after: 1.0)` (never `< 1.0`).
+     * **`ScreenshotOverlayMonitor.desiredPollSchedule`:**
+       * `isOverlayVisible: true` → `interval == 0.04, tolerance == 0.01`.
+       * `inProbe: true` (overlay hidden) → `interval == 0.08, tolerance == 0.02`.
+       * Resident process + `isAccessibilityTrusted: true` (not visible, not in probe) → `interval == 0, tolerance == 0`.
+       * Resident process + `isAccessibilityTrusted: false` (not visible, not in probe) → `interval == 2.0, tolerance == 0.5`.
+       * No running process → `interval == 0, tolerance == 0`.
+     * **`ClockWidget` format & alignment helpers:**
+       * `formatIncludesSeconds("HH:mm") == false`, `formatIncludesSeconds("E MMM d, h:mm a") == false`.
+       * `formatIncludesSeconds("HH:mm:ss") == true`, `formatIncludesSeconds("HH:mm:ss.SSS") == true`.
+       * Quoted literal `'s'` is ignored: `formatIncludesSeconds("HH:mm 'sec'") == false`.
+       * `nextFireInterval(now: ..., includesSeconds: false)` returns `~60.05 - sec` (e.g., at `:45.0` returns `~15.05`, always in `0.2...60.1`).
+       * `nextFireInterval(now: ..., includesSeconds: true) == 1.0`.
+     * **`SettingsCornerMetrics` (`NSConvolutionOverride1`):**
+       * Use an isolated `UserDefaults(suiteName: "tbc.test.corners.\(UUID().uuidString)")!` (removed on defer) so host defaults are never touched.
+       * Unset → `overrideRadius == nil`, `scale == 1.0`, `radius(10) == 10`, `radius(8) == 8`.
+       * `0.0` → `scale == 0.0`, `radius(10) == 0`, `radius(4) == 0`.
+       * `6.0` → `scale == 0.5`, `radius(10) == 5`, `radius(8) == 4`, `radius(6) == 3`, `radius(4) == 2`.
+       * `24.0` → clamped `scale == 1.0`, `radius(8) == 8`.
+       * `-3.0` → clamped `scale == 0.0`, `radius(8) == 0`.
+       * String value `"6"` parses cleanly to `6.0`; non-numeric string `"auto"` safely falls back to `nil` (`scale == 1.0`).
+   * `TestMain.swift`: `@main @MainActor struct TestMain` invoking each suite in order with concise status output (`[PASS] ConfigTests`, ..., `All TouchBar Canvas unit checks passed.`).
+2. **Simplify `scripts/test.sh`:**
+   * Remove the inline heredoc entirely.
+   * Collect `app/Sources/*.swift` (excluding `main.swift`) + `app/Tests/*.swift`.
+   * Compile with `swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0"` to `/tmp/touchbar-canvas-tests`, run with `TBC_ROOT="$ROOT"`, and clean up `$BIN` on `trap EXIT`.
+   * Verify `scripts/build.sh` still compiles ONLY `app/Sources/*.swift` (never `app/Tests/*.swift`).
+3. **Version & Documentation:**
+   * Bump `CFBundleShortVersionString` in `app/Info.plist` to `1.2.1` and `CFBundleVersion` to `3`.
    * Update `SPEC.md`:
-     * Add the new Pass 4 files to Section 2's directory tree.
-     * Add Pass 4 to Section 8 (Shipped Implementation Status).
-     * Keep Section 9's roadmap aligned with the Pass 5 → Pass 6 → Pass 7 sequence.
+     * Add `app/Tests/` to Section 2's directory tree.
+     * Add **Pass 5** to Section 8 (Shipped Implementation Status).
+     * Update Section 9 roadmap to show Pass 5 shipped and Passes 6–7 remaining.
    * Update `README.md`:
-     * Document **Settings…** (visual layout editor, theme/OLED controls, rules/triggers, Launch at Login) and keep the roadmap pointer clean.
+     * Note Pass 5 power/efficiency improvements and the modular `app/Tests/` test runner where appropriate.
 
 ---
 
@@ -349,14 +374,13 @@ Execute in order: **Step 1 → Step 2 → Step 3 → Step 4 → Step 5 → Step 
 
 ### Automated Verification
 - [ ] `./scripts/build.sh` compiles under `-swift-version 6` with **0 warnings and 0 errors**.
-- [ ] `./scripts/test.sh` compiles under `-swift-version 6` with **0 warnings and 0 errors** and all unit checks pass.
+- [ ] `./scripts/test.sh` compiles `app/Sources/` + `app/Tests/` under `-swift-version 6` with **0 warnings and 0 errors**, and all unit test suites pass.
 - [ ] No external dependencies added; `git status` shows no untracked build artifacts.
 
 ### Manual Hardware Smoke Test (Before Final Commit)
-- [ ] Launch via `./scripts/run.sh`: Touch Bar renders normally, no Dock icon appears, menu bar includes **Settings…**.
-- [ ] Open **Settings…** → verify window activates cleanly and `Cmd+C` / `Cmd+V` / `Cmd+A` / `Cmd+W` work in text fields.
-- [ ] **General tab:** Verify Launch at Login status displays cleanly, Default State and Override Mode update `~/.config/touchbar-canvas/config.json`, Accessibility & Control Strip statuses are accurate.
-- [ ] **Appearance & OLED tab:** Drag theme sliders (e.g., Corner Radius, Pill Background Opacity) → live Touch Bar updates smoothly without flashing; close Settings → changes persist on disk.
-- [ ] **Rules & Triggers tab:** Add an app rule from Running Apps and a modifier peek → verify saved in `config.json` and active immediately.
-- [ ] **States & Layout tab:** Create a new state, click **Preview on Bar**, add/reorder/edit a widget + `onTap` action in the visual strip & inspector → physical Touch Bar reflects changes live; delete the test state safely.
-- [ ] Close Settings window and confirm memory/CPU settle to idle baseline; `pkill -x TouchBarCanvas` cleanly restores stock Touch Bar.
+- [ ] Launch via `./scripts/run.sh` and work normally (typing/mousing) for longer than `idleDim.timeoutSeconds`: confirm the Touch Bar does **not** dim/flash while you are actively typing/mousing.
+- [ ] Leave keyboard, mouse, and Touch Bar completely idle past `idleDim.timeoutSeconds`: confirm the bar dims smoothly, and touching the Touch Bar or moving the mouse wakes it cleanly with up-to-date brightness sliders.
+- [ ] Take a screenshot (`Cmd+Shift+5` or `Cmd+Shift+4`): confirm the bar yields to the native screenshot Touch Bar and restores immediately on dismissal; confirm Activity Monitor shows near-zero idle CPU afterward even if `screencaptureui` remains running.
+- [ ] Verify clock rolls over crisply on the minute boundary, and plugging/unplugging power updates the battery indicator immediately.
+- [ ] Run `defaults write -g NSConvolutionOverride1 -float 0` (or `unround.sh 4`), focus **Settings…**, and confirm Settings UI chrome (tab buttons, preview frames, sidebar badges, inspector badges/border) adapts smoothly while the OLED preview pills stay bound to `theme.cornerRadius`; run `defaults delete -g NSConvolutionOverride1` (`reround.sh`), refocus Settings, and confirm default rounding restores.
+- [ ] Quit TouchBar Canvas (`Quit` menu item or `pkill -x TouchBarCanvas`): confirm both the modal Touch Bar and the Control Strip tray icon disappear cleanly.

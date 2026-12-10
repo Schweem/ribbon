@@ -98,8 +98,8 @@ final class TelemetryWidget: TouchBarWidget {
     private var commandGeneration: Int = 0
 
     // Payload state
-    private var lastPayload: TelemetryPayload?
-    private var lastPayloadReceivedAt: TimeInterval?
+    private(set) var lastPayload: TelemetryPayload?
+    private(set) var lastPayloadReceivedAt: TimeInterval?
     private(set) var lastRenderedStale: Bool?
 
     init(item: ItemConfig, context: WidgetContext) {
@@ -176,11 +176,13 @@ final class TelemetryWidget: TouchBarWidget {
             startStalenessTimer()
         case .command(let cmd, let interval, let timeout):
             runCommand(cmd, timeout: timeout)
-            pollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.runCommand(cmd, timeout: timeout)
                 }
             }
+            t.tolerance = min(2.0, interval * 0.15)
+            pollTimer = t
             startStalenessTimer()
         case .none:
             renderPlaceholder()
@@ -314,16 +316,36 @@ final class TelemetryWidget: TouchBarWidget {
                         }
                         return
                     }
-                    if let decoded = try? JSONDecoder().decode(TelemetryPayload.self, from: collected) {
-                        self.lastPayload = decoded
-                        self.lastPayloadReceivedAt = Date().timeIntervalSince1970
-                        self.renderPayload(decoded)
-                    } else if self.lastPayload == nil {
-                        self.renderPlaceholder()
-                    }
+                    self.applyCommandOutput(collected)
                 }
             }
         }
+    }
+
+    @discardableResult
+    func applyCommandOutput(_ data: Data, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
+        if let lastRawBytes, lastRawBytes == data, let payload = lastPayload {
+            lastPayloadReceivedAt = now
+            let stale = isStale(payload, now: now)
+            if stale != lastRenderedStale {
+                renderPayload(payload, now: now)
+                return true
+            }
+            return false
+        }
+
+        if let decoded = try? JSONDecoder().decode(TelemetryPayload.self, from: data) {
+            lastRawBytes = data
+            lastPayload = decoded
+            lastPayloadReceivedAt = now
+            renderPayload(decoded, now: now)
+            return true
+        }
+
+        if lastPayload == nil {
+            renderPlaceholder()
+        }
+        return false
     }
 
     private nonisolated static func terminateProcess(_ proc: Process) {
@@ -340,11 +362,13 @@ final class TelemetryWidget: TouchBarWidget {
 
     private func startStalenessTimer() {
         stalenessTimer?.invalidate()
-        stalenessTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshStaleness()
             }
         }
+        t.tolerance = 5.0
+        stalenessTimer = t
     }
 
     private func refreshStaleness() {
@@ -362,7 +386,7 @@ final class TelemetryWidget: TouchBarWidget {
         }
     }
 
-    private func isStale(_ payload: TelemetryPayload) -> Bool {
+    func isStale(_ payload: TelemetryPayload, now: TimeInterval = Date().timeIntervalSince1970) -> Bool {
         let isFileMode: Bool
         if case .file = mode {
             isFileMode = true
@@ -374,7 +398,8 @@ final class TelemetryWidget: TouchBarWidget {
             isFileMode: isFileMode,
             fileMtime: lastFileMtime,
             receivedAt: lastPayloadReceivedAt,
-            staleAfterOption: staleAfterOption
+            staleAfterOption: staleAfterOption,
+            now: now
         )
     }
 
@@ -417,9 +442,9 @@ final class TelemetryWidget: TouchBarWidget {
         contentStack.addArrangedSubview(label)
     }
 
-    private func renderPayload(_ payload: TelemetryPayload) {
+    private func renderPayload(_ payload: TelemetryPayload, now: TimeInterval = Date().timeIntervalSince1970) {
         clearStack()
-        let stale = isStale(payload)
+        let stale = isStale(payload, now: now)
         lastRenderedStale = stale
         let mutedColor = NSColor(white: 1, alpha: 0.42)
 

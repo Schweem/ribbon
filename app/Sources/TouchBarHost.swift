@@ -16,10 +16,29 @@ private final class RootContainerView: NSView {
     }
 }
 
+enum IdleDimDecision: Equatable, Sendable {
+    case dimNow
+    case reschedule(after: TimeInterval)
+}
+
 @MainActor
 final class TouchBarHost: NSObject, NSTouchBarDelegate {
     static let trayId = "com.local.touchbarcanvas.tray"
     private static let rootItemId = NSTouchBarItem.Identifier("com.local.touchbarcanvas.root")
+
+    static func nextIdleDimDecision(
+        timeout: TimeInterval,
+        hidIdle: TimeInterval,
+        touchIdle: TimeInterval
+    ) -> IdleDimDecision {
+        let clampedHid = max(0, hidIdle)
+        let clampedTouch = max(0, touchIdle)
+        let effectiveIdle = min(clampedHid, clampedTouch)
+        if effectiveIdle + 0.5 >= timeout {
+            return .dimNow
+        }
+        return .reschedule(after: max(1.0, timeout - effectiveIdle))
+    }
 
     private let placement: Int = 1
     private var bar: NSTouchBar?
@@ -35,6 +54,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private var idleDimTimer: Timer?
     private var wakeDebounceWork: DispatchWorkItem?
     private var activityWakeMonitors: [Any] = []
+    private var lastTouchBarInteractionAt: Date = Date()
     private var isDimmed = false
     private var userPixelShiftOverride: Bool?
     private var lastConfigPixelShiftEnabled: Bool?
@@ -115,9 +135,12 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     }
 
     func noteUserInteraction() {
+        lastTouchBarInteractionAt = Date()
         removeActivityWakeMonitors()
         if isDimmed {
             isDimmed = false
+            brightnessService.setPaused(false)
+            kbBrightnessService.setPaused(false)
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.12
                 rootContainer.animator().alphaValue = 1.0
@@ -129,13 +152,22 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     func teardown() {
         wakeDebounceWork?.cancel()
         wakeDebounceWork = nil
+        pixelShifter.setPaused(true)
         removeActivityWakeMonitors()
         idleDimTimer?.invalidate()
         idleDimTimer = nil
+        isDimmed = false
+        brightnessService.setPaused(false)
+        kbBrightnessService.setPaused(false)
         unmountAll()
         if let bar {
             PrivateTB.dismiss(bar)
             self.bar = nil
+        }
+        if let trayItem {
+            PrivateTB.setControlStripPresence(Self.trayId, false)
+            PrivateTB.removeTrayItem(trayItem)
+            self.trayItem = nil
         }
         clearContentStack()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -164,6 +196,9 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         removeActivityWakeMonitors()
         idleDimTimer?.invalidate()
         idleDimTimer = nil
+        isDimmed = false
+        brightnessService.setPaused(false)
+        kbBrightnessService.setPaused(false)
         unmountAll()
     }
 
@@ -260,6 +295,8 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             idleDimTimer = nil
             removeActivityWakeMonitors()
             isDimmed = false
+            brightnessService.setPaused(false)
+            kbBrightnessService.setPaused(false)
             rootContainer.alphaValue = 1.0
             pixelShifter.setPaused(true)
             if let old = bar {
@@ -271,6 +308,8 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         }
 
         pixelShifter.setPaused(false)
+        brightnessService.setPaused(false)
+        kbBrightnessService.setPaused(false)
 
         let theme = ResolvedTheme(config.resolvedTheme)
         contentStack.spacing = theme.itemSpacing
@@ -344,7 +383,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         activeWidgets.removeAll()
     }
 
-    private func resetIdleDimTimer() {
+    private func resetIdleDimTimer(delay: TimeInterval? = nil) {
         idleDimTimer?.invalidate()
         idleDimTimer = nil
 
@@ -352,18 +391,43 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         guard dimConfig.enabled, dimConfig.timeoutSeconds > 0, bar != nil else {
             rootContainer.alphaValue = 1.0
             isDimmed = false
+            brightnessService.setPaused(false)
+            kbBrightnessService.setPaused(false)
             return
         }
 
-        idleDimTimer = Timer.scheduledTimer(withTimeInterval: dimConfig.timeoutSeconds, repeats: false) { [weak self] _ in
+        let wait = max(1.0, delay ?? dimConfig.timeoutSeconds)
+        let timer = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.bar != nil else { return }
-                self.isDimmed = true
-                self.installActivityWakeMonitors()
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.5
-                    self.rootContainer.animator().alphaValue = CGFloat(max(0.15, min(1.0, dimConfig.dimAlpha)))
-                }
+                self?.handleIdleDimTimerFired(dimConfig: dimConfig)
+            }
+        }
+        timer.tolerance = min(5.0, wait * 0.1)
+        idleDimTimer = timer
+    }
+
+    private func handleIdleDimTimerFired(dimConfig: IdleDimConfig) {
+        guard bar != nil else { return }
+        let hidIdle = CGEventSource.secondsSinceLastEventType(
+            .combinedSessionState,
+            eventType: CGEventType(rawValue: ~0)!
+        )
+        let touchIdle = Date().timeIntervalSince(lastTouchBarInteractionAt)
+        switch Self.nextIdleDimDecision(
+            timeout: dimConfig.timeoutSeconds,
+            hidIdle: hidIdle,
+            touchIdle: touchIdle
+        ) {
+        case .reschedule(let remaining):
+            resetIdleDimTimer(delay: remaining)
+        case .dimNow:
+            isDimmed = true
+            brightnessService.setPaused(true)
+            kbBrightnessService.setPaused(true)
+            installActivityWakeMonitors()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.5
+                rootContainer.animator().alphaValue = CGFloat(max(0.15, min(1.0, dimConfig.dimAlpha)))
             }
         }
     }
