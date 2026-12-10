@@ -121,7 +121,6 @@ See [examples/tbc-integrations.md](examples/tbc-integrations.md) for tmux, Neovi
 - **Coalesced timers & idle hygiene:** Active timers set `timer.tolerance` for macOS CPU coalescing; HID-aware idle dimming avoids false dims while typing/mousing and pauses hardware brightness polling while dimmed; brightness display IDs are cached across polls and refreshed on display changes; command-mode telemetry skips redundant JSON decoding/view rebuilds when output bytes are unchanged.
 - **Compositor corner respect:** Settings UI chrome automatically adapts to macOS `NSConvolutionOverride1` corner-radius overrides while keeping OLED Touch Bar previews strictly bound to `theme.cornerRadius`.
 
-## Architecture & Roadmap
+## Architecture
 
 - [SPEC.md](SPEC.md) — Current v1.4.0 shipped architecture, config schema, services, built-in widgets, telemetry, Settings & Visual Layout Editor, external IPC & `tbc` CLI, and modular `app/Tests/`.
-- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 7 implementation spec (shipped in v1.4.0).

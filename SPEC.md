@@ -23,7 +23,6 @@
 touchbar-canvas/
 ├── README.md
 ├── SPEC.md                             # This file (v1.4.0 shipped baseline)
-├── NEXT_PASS_SPEC.md                   # Pass 7 handover spec (implemented in v1.4.0)
 ├── app/
 │   ├── Info.plist
 │   ├── Resources/
@@ -262,8 +261,8 @@ All four planned post-v1.1 passes have now shipped (v1.4.0):
 * **Pass 7 (shipped):** Rich Daily-Driver Widgets (`audioOutput`, `micMute`, `nowPlaying`, `pomodoro`, `appDock`), `controls` Quick Tools overhaul, and zero-dependency telemetry scripts.
 
 ### Product Positioning & Differentiation (vs. MTMR)
-* **Note for upcoming passes:** Identify and sharpen a clear core differentiator vs. **MTMR** (*My TouchBar My Rules*), which already covers JSON-configured Touch Bar presets and AppleScript/shell widgets. Potential angles to evaluate in Passes 5–7:
-  * **Modern Swift 6 / macOS 15+ native foundation & zero-dependency build** (vs. unmaintained/legacy Objective-C/Swift 4 codebases that break on modern macOS).
+* Core differentiators vs. **MTMR** (*My TouchBar My Rules*), which covers JSON-configured Touch Bar presets and AppleScript/shell widgets:
+  * **Modern Swift 6 / macOS 15+ native foundation & zero-dependency build** (vs. legacy Objective-C/Swift 4 codebases that break on modern macOS).
   * **First-class visual layout editor + live OLED preview** (no hand-editing raw JSON required for daily users).
   * **Push-based live IPC (`tbc`) & file-watched telemetry** (event-driven state & meter updates for AI coding agents, tmux, Neovim, Raycast—instead of polling-heavy shell scripts).
   * **OLED burn-in protection, zero-flash Route B state switching, and native screenshot-overlay yielding** out of the box.
