@@ -113,7 +113,7 @@ enum WidgetCatalog {
                 key: "expandedWidth",
                 label: "Expanded Width",
                 kind: .number(min: 90, max: 260, step: 4, unit: "pt"),
-                defaultValue: .number(148)
+                defaultValue: .number(132)
             ),
             WidgetOptionSpec(
                 key: "fillStyle",

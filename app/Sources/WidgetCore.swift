@@ -1,6 +1,7 @@
 // Core widget protocol, context, theme tokens, registry, and reusable Touch Bar UI primitives.
 
 import AppKit
+import QuartzCore
 
 @MainActor
 protocol TouchBarWidget: AnyObject {
@@ -259,7 +260,8 @@ final class TouchTile: NSView, NSGestureRecognizerDelegate {
     }
 
     @objc private func handlePan(_ g: NSPanGestureRecognizer) {
-        let tx = g.translation(in: self).x
+        let coordView = superview ?? self
+        let tx = g.translation(in: coordView).x
         switch g.state {
         case .began:
             onInteraction?()
@@ -551,9 +553,11 @@ final class ExpandableScrubView: NSView {
 
     private let collapsedWidth: CGFloat
     private let expandedWidth: CGFloat
+    private let collapsedIconInset: CGFloat
+    private let expandedIconInset: CGFloat
     private var widthConstraint: NSLayoutConstraint!
+    private var iconLeadingConstraint: NSLayoutConstraint!
 
-    private let stack = NSStackView()
     private let iconView = NSImageView()
     private let scrubBar: ScrubBarView
     private let percentLabel = NSTextField(labelWithString: "50%")
@@ -561,7 +565,7 @@ final class ExpandableScrubView: NSView {
 
     init(
         collapsedWidth: CGFloat = 50,
-        expandedWidth: CGFloat = 148,
+        expandedWidth: CGFloat = 132,
         height: CGFloat = 28,
         cornerRadius: CGFloat = 6,
         iconSize: CGFloat = 16,
@@ -570,9 +574,16 @@ final class ExpandableScrubView: NSView {
         accentColor: NSColor = .systemTeal
     ) {
         self.collapsedWidth = collapsedWidth
-        self.expandedWidth = expandedWidth
+        self.expandedWidth = max(collapsedWidth, expandedWidth)
         self.iconSize = iconSize
-        self.scrubBar = ScrubBarView(barWidth: max(44, expandedWidth - 76), fillColor: accentColor)
+
+        let iconSlotWidth = ceil(iconSize + 4)
+        self.collapsedIconInset = max(6, (collapsedWidth - iconSlotWidth) / 2)
+        self.expandedIconInset = min(10, self.collapsedIconInset)
+
+        let percentWidth: CGFloat = 32
+        let barW = max(44, self.expandedWidth - self.expandedIconInset - iconSlotWidth - 6 - 6 - percentWidth - 8)
+        self.scrubBar = ScrubBarView(barWidth: barW, fillColor: accentColor)
         super.init(frame: .zero)
 
         wantsLayer = true
@@ -580,34 +591,43 @@ final class ExpandableScrubView: NSView {
         layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = true
 
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-
         iconView.imageScaling = .scaleProportionallyDown
         iconView.contentTintColor = foregroundColor
+        iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addSubview(iconView)
 
-        scrubBar.isHidden = true
+        scrubBar.translatesAutoresizingMaskIntoConstraints = false
         scrubBar.isActive = true
+        scrubBar.alphaValue = 0
+        addSubview(scrubBar)
 
         percentLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         percentLabel.textColor = foregroundColor.withAlphaComponent(0.85)
-        percentLabel.isHidden = true
+        percentLabel.alignment = .right
+        percentLabel.translatesAutoresizingMaskIntoConstraints = false
+        percentLabel.alphaValue = 0
         percentLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        stack.addArrangedSubview(iconView)
-        stack.addArrangedSubview(scrubBar)
-        stack.addArrangedSubview(percentLabel)
+        percentLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addSubview(percentLabel)
 
         widthConstraint = widthAnchor.constraint(equalToConstant: collapsedWidth)
+        iconLeadingConstraint = iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: collapsedIconInset)
+
         NSLayoutConstraint.activate([
             widthConstraint,
             heightAnchor.constraint(equalToConstant: height),
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconLeadingConstraint,
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: iconSlotWidth),
+            scrubBar.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
+            scrubBar.centerYAnchor.constraint(equalTo: centerYAnchor),
+            scrubBar.widthAnchor.constraint(equalToConstant: barW),
+            scrubBar.heightAnchor.constraint(equalToConstant: height),
+            percentLabel.leadingAnchor.constraint(equalTo: scrubBar.trailingAnchor, constant: 6),
+            percentLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            percentLabel.widthAnchor.constraint(equalToConstant: percentWidth),
         ])
         setContentHuggingPriority(.init(800), for: .horizontal)
     }
@@ -622,13 +642,20 @@ final class ExpandableScrubView: NSView {
     }
 
     private func updateExpandedState() {
-        scrubBar.isHidden = !isExpanded
-        percentLabel.isHidden = !isExpanded
+        let targetWidth = isExpanded ? expandedWidth : collapsedWidth
+        let targetInset = isExpanded ? expandedIconInset : collapsedIconInset
+        let targetAlpha: CGFloat = isExpanded ? 1.0 : 0.0
+        let layoutRoot = superview?.superview ?? superview ?? self
+
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = isExpanded ? 0.18 : 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: isExpanded ? .easeOut : .easeInEaseOut)
             ctx.allowsImplicitAnimation = true
-            widthConstraint.animator().constant = isExpanded ? expandedWidth : collapsedWidth
-            layoutSubtreeIfNeeded()
+            widthConstraint.animator().constant = targetWidth
+            iconLeadingConstraint.animator().constant = targetInset
+            scrubBar.animator().alphaValue = targetAlpha
+            percentLabel.animator().alphaValue = targetAlpha
+            layoutRoot.layoutSubtreeIfNeeded()
         }
     }
 }

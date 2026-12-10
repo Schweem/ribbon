@@ -200,7 +200,7 @@ private final class ScrubControlWidget: TouchBarWidget {
 
         if style == "expand" {
             let collapsedW = CGFloat(item.width ?? item.optionDouble("width") ?? 50)
-            let expandedW = CGFloat(item.optionDouble("expandedWidth") ?? 148)
+            let expandedW = CGFloat(item.optionDouble("expandedWidth") ?? 132)
             let ev = ExpandableScrubView(
                 collapsedWidth: collapsedW,
                 expandedWidth: expandedW,
