@@ -13,6 +13,10 @@ final class ActionRunner {
         RTLD_LAZY
     )
 
+    private static var deferredLaunchMonitors: [Any] = []
+    private static var deferredLaunchFallback: DispatchWorkItem?
+    private static var deferredLaunchSettle: DispatchWorkItem?
+
     func run(_ action: ActionConfig) {
         switch action.action {
         case "switchState":
@@ -106,12 +110,83 @@ final class ActionRunner {
                 resolvedPath = "/System/Applications/Launchpad.app"
             }
             let url = URL(fileURLWithPath: resolvedPath)
-            ws.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            openApplicationCleanly(at: url)
         } else if let url = ws.urlForApplication(withBundleIdentifier: target) {
-            ws.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            openApplicationCleanly(at: url)
         } else {
             fputs("ActionRunner: app not found '\(target)'\n", stderr)
         }
+    }
+
+    static func openApplicationCleanly(at url: URL) {
+        let ws = NSWorkspace.shared
+        let bundleId = Bundle(url: url)?.bundleIdentifier
+        let isAlreadyRunning = bundleId.map { id in
+            ws.runningApplications.contains { $0.bundleIdentifier == id }
+        } ?? false
+
+        if isAlreadyRunning || !isOptionKeyHeld() {
+            ws.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            return
+        }
+
+        // Cold-launching apps like Music/Photos/TV while Option is held (e.g. from an
+        // Option-peek bar) triggers macOS's "Choose Library" prompt. Wait until Option is released.
+        cancelDeferredLaunch()
+
+        let fireLaunch: () -> Void = {
+            cancelDeferredLaunch()
+            let settle = DispatchWorkItem {
+                MainActor.assumeIsolated {
+                    deferredLaunchSettle = nil
+                    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                }
+            }
+            deferredLaunchSettle = settle
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(60), execute: settle)
+        }
+
+        let checkRelease: () -> Void = {
+            if !isOptionKeyHeld() {
+                fireLaunch()
+            }
+        }
+
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: { _ in
+            MainActor.assumeIsolated { checkRelease() }
+        }) {
+            deferredLaunchMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { event in
+            MainActor.assumeIsolated { checkRelease() }
+            return event
+        }) {
+            deferredLaunchMonitors.append(local)
+        }
+
+        let fallback = DispatchWorkItem {
+            MainActor.assumeIsolated {
+                fireLaunch()
+            }
+        }
+        deferredLaunchFallback = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: fallback)
+    }
+
+    private static func isOptionKeyHeld() -> Bool {
+        NSEvent.modifierFlags.contains(.option)
+            || CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
+    }
+
+    private static func cancelDeferredLaunch() {
+        deferredLaunchFallback?.cancel()
+        deferredLaunchFallback = nil
+        deferredLaunchSettle?.cancel()
+        deferredLaunchSettle = nil
+        for monitor in deferredLaunchMonitors {
+            NSEvent.removeMonitor(monitor)
+        }
+        deferredLaunchMonitors.removeAll()
     }
 
     private static func runShell(_ command: String) {

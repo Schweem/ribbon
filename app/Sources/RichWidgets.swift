@@ -985,7 +985,7 @@ final class AppDockWidget: TouchBarWidget {
 
         if let url = pinnedAppURLs[bundleId]
             ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
-            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            ActionRunner.openApplicationCleanly(at: url)
         }
     }
 }
