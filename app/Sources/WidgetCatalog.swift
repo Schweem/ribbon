@@ -201,6 +201,111 @@ enum WidgetCatalog {
             options: hardwareSliderOptions(tapActionLabel: "Mute / Unmute", tapActionValue: "mute")
         ),
         WidgetDescriptor(
+            type: "audioOutput",
+            aliases: [],
+            displayName: "Audio Output",
+            symbol: "airpodspro",
+            category: .hardware,
+            summary: "Display and cycle macOS CoreAudio output devices (Speakers, AirPods, USB DAC).",
+            supportsWidth: true,
+            supportsColor: true,
+            supportsBackground: true,
+            supportsGestures: true,
+            defaultItem: ItemConfig(
+                type: "audioOutput",
+                options: [
+                    "showName": .bool(true),
+                    "shortName": .bool(true),
+                    "maxWidth": .number(130),
+                ]
+            ),
+            options: [
+                WidgetOptionSpec(
+                    key: "showName",
+                    label: "Show Device Name",
+                    kind: .bool,
+                    defaultValue: .bool(true)
+                ),
+                WidgetOptionSpec(
+                    key: "shortName",
+                    label: "Shorten Name",
+                    kind: .bool,
+                    defaultValue: .bool(true),
+                    help: "Strips verbose prefixes like 'MacBook Pro ' or 'External '."
+                ),
+                WidgetOptionSpec(
+                    key: "maxWidth",
+                    label: "Max Width",
+                    kind: .number(min: 60, max: 240, step: 5, unit: "pt"),
+                    defaultValue: .number(130)
+                ),
+                WidgetOptionSpec(
+                    key: "exclude",
+                    label: "Exclude Devices",
+                    kind: .string(placeholder: "Comma-separated substrings"),
+                    defaultValue: nil,
+                    help: "Case-insensitive device name substrings skipped when cycling."
+                ),
+                WidgetOptionSpec(
+                    key: "iconSize",
+                    label: "Icon Size",
+                    kind: .number(min: 10, max: 24, step: 1, unit: "pt"),
+                    defaultValue: nil
+                ),
+            ]
+        ),
+        WidgetDescriptor(
+            type: "micMute",
+            aliases: [],
+            displayName: "Mic Mute",
+            symbol: "mic.fill",
+            category: .hardware,
+            summary: "One-tap hardware microphone mute toggle with live red mute indicator.",
+            supportsWidth: true,
+            supportsColor: true,
+            supportsBackground: true,
+            supportsGestures: true,
+            defaultItem: ItemConfig(
+                type: "micMute",
+                options: [
+                    "showLabel": .bool(false),
+                ]
+            ),
+            options: [
+                WidgetOptionSpec(
+                    key: "showLabel",
+                    label: "Show Label",
+                    kind: .bool,
+                    defaultValue: .bool(false)
+                ),
+                WidgetOptionSpec(
+                    key: "mutedColor",
+                    label: "Muted Color",
+                    kind: .string(placeholder: "red"),
+                    defaultValue: .string("red"),
+                    help: "Named color or #RRGGBB shown while microphone is muted."
+                ),
+                WidgetOptionSpec(
+                    key: "activeColor",
+                    label: "Active Color",
+                    kind: .string(placeholder: "Theme foreground"),
+                    defaultValue: nil
+                ),
+                WidgetOptionSpec(
+                    key: "iconSize",
+                    label: "Icon Size",
+                    kind: .number(min: 10, max: 24, step: 1, unit: "pt"),
+                    defaultValue: nil
+                ),
+                WidgetOptionSpec(
+                    key: "minWidth",
+                    label: "Minimum Width",
+                    kind: .number(min: 24, max: 160, step: 2, unit: "pt"),
+                    defaultValue: nil
+                ),
+            ]
+        ),
+        WidgetDescriptor(
             type: "media",
             aliases: [],
             displayName: "Media Controls",
@@ -228,6 +333,57 @@ enum WidgetCatalog {
                     label: "Segment Width",
                     kind: .number(min: 24, max: 100, step: 2, unit: "pt"),
                     defaultValue: nil
+                ),
+                WidgetOptionSpec(
+                    key: "iconSize",
+                    label: "Icon Size",
+                    kind: .number(min: 10, max: 24, step: 1, unit: "pt"),
+                    defaultValue: nil
+                ),
+            ]
+        ),
+        WidgetDescriptor(
+            type: "nowPlaying",
+            aliases: [],
+            displayName: "Now Playing",
+            symbol: "music.note",
+            category: .media,
+            summary: "Shows current track & artist with tap to play/pause and swipe to skip.",
+            supportsWidth: true,
+            supportsColor: true,
+            supportsBackground: true,
+            supportsGestures: true,
+            defaultItem: ItemConfig(
+                type: "nowPlaying",
+                options: [
+                    "showArtist": .bool(true),
+                    "maxWidth": .number(200),
+                ]
+            ),
+            options: [
+                WidgetOptionSpec(
+                    key: "showArtist",
+                    label: "Show Artist",
+                    kind: .bool,
+                    defaultValue: .bool(true)
+                ),
+                WidgetOptionSpec(
+                    key: "maxWidth",
+                    label: "Max Width",
+                    kind: .number(min: 80, max: 360, step: 10, unit: "pt"),
+                    defaultValue: .number(200)
+                ),
+                WidgetOptionSpec(
+                    key: "hideWhenIdle",
+                    label: "Hide When Idle",
+                    kind: .bool,
+                    defaultValue: .bool(false)
+                ),
+                WidgetOptionSpec(
+                    key: "placeholder",
+                    label: "Idle Placeholder",
+                    kind: .string(placeholder: "Not Playing"),
+                    defaultValue: .string("Not Playing")
                 ),
                 WidgetOptionSpec(
                     key: "iconSize",
@@ -320,6 +476,69 @@ enum WidgetCatalog {
             ]
         ),
         WidgetDescriptor(
+            type: "pomodoro",
+            aliases: [],
+            displayName: "Pomodoro Timer",
+            symbol: "timer",
+            category: .info,
+            summary: "Stateful focus timer that persists across Touch Bar state switches.",
+            supportsWidth: true,
+            supportsColor: true,
+            supportsBackground: true,
+            supportsGestures: true,
+            defaultItem: ItemConfig(
+                type: "pomodoro",
+                options: [
+                    "workMinutes": .number(25),
+                    "shortBreakMinutes": .number(5),
+                ]
+            ),
+            options: [
+                WidgetOptionSpec(
+                    key: "workMinutes",
+                    label: "Focus Duration",
+                    kind: .number(min: 1, max: 120, step: 1, unit: "min"),
+                    defaultValue: .number(25)
+                ),
+                WidgetOptionSpec(
+                    key: "shortBreakMinutes",
+                    label: "Short Break",
+                    kind: .number(min: 1, max: 60, step: 1, unit: "min"),
+                    defaultValue: .number(5)
+                ),
+                WidgetOptionSpec(
+                    key: "longBreakMinutes",
+                    label: "Long Break",
+                    kind: .number(min: 1, max: 60, step: 1, unit: "min"),
+                    defaultValue: .number(15)
+                ),
+                WidgetOptionSpec(
+                    key: "sessionsBeforeLongBreak",
+                    label: "Sessions Before Long Break",
+                    kind: .number(min: 1, max: 12, step: 1, unit: nil),
+                    defaultValue: .number(4)
+                ),
+                WidgetOptionSpec(
+                    key: "playSound",
+                    label: "Play Completion Chime",
+                    kind: .bool,
+                    defaultValue: .bool(true)
+                ),
+                WidgetOptionSpec(
+                    key: "showProgressBar",
+                    label: "Show Progress Underline",
+                    kind: .bool,
+                    defaultValue: .bool(true)
+                ),
+                WidgetOptionSpec(
+                    key: "iconSize",
+                    label: "Icon Size",
+                    kind: .number(min: 10, max: 24, step: 1, unit: "pt"),
+                    defaultValue: nil
+                ),
+            ]
+        ),
+        WidgetDescriptor(
             type: "button",
             aliases: [],
             displayName: "Action Button",
@@ -406,6 +625,74 @@ enum WidgetCatalog {
                     label: "Icon Size",
                     kind: .number(min: 10, max: 24, step: 1, unit: "pt"),
                     defaultValue: nil
+                ),
+            ]
+        ),
+        WidgetDescriptor(
+            type: "appDock",
+            aliases: [],
+            displayName: "App Dock",
+            symbol: "square.grid.3x1.below.line.grid.1x2",
+            category: .actions,
+            summary: "Event-driven dock of running and/or pinned macOS app icons.",
+            supportsWidth: false,
+            supportsColor: true,
+            supportsBackground: true,
+            supportsGestures: false,
+            defaultItem: ItemConfig(
+                type: "appDock",
+                options: [
+                    "mode": .string("running"),
+                    "maxApps": .number(6),
+                ]
+            ),
+            options: [
+                WidgetOptionSpec(
+                    key: "mode",
+                    label: "Display Mode",
+                    kind: .enumeration(options: [
+                        WidgetEnumOption(value: "running", label: "Running Apps (MRU)"),
+                        WidgetEnumOption(value: "pinned", label: "Pinned Apps Only"),
+                        WidgetEnumOption(value: "pinnedAndRunning", label: "Pinned + Running"),
+                    ]),
+                    defaultValue: .string("running")
+                ),
+                WidgetOptionSpec(
+                    key: "apps",
+                    label: "Pinned Apps",
+                    kind: .string(placeholder: "com.apple.Safari, /Applications/Slack.app"),
+                    defaultValue: nil,
+                    help: "Comma-separated bundle IDs or .app paths (for Pinned modes)."
+                ),
+                WidgetOptionSpec(
+                    key: "excludeBundleIds",
+                    label: "Exclude Bundle IDs",
+                    kind: .string(placeholder: "com.apple.finder"),
+                    defaultValue: nil
+                ),
+                WidgetOptionSpec(
+                    key: "maxApps",
+                    label: "Max Apps",
+                    kind: .number(min: 1, max: 12, step: 1, unit: nil),
+                    defaultValue: .number(6)
+                ),
+                WidgetOptionSpec(
+                    key: "iconSize",
+                    label: "Icon Size",
+                    kind: .number(min: 14, max: 24, step: 1, unit: "pt"),
+                    defaultValue: .number(18)
+                ),
+                WidgetOptionSpec(
+                    key: "showRunningIndicator",
+                    label: "Show Running Dot",
+                    kind: .bool,
+                    defaultValue: .bool(true)
+                ),
+                WidgetOptionSpec(
+                    key: "toggleHideOnActive",
+                    label: "Hide Active App on Tap",
+                    kind: .bool,
+                    defaultValue: .bool(false)
                 ),
             ]
         ),
@@ -631,6 +918,17 @@ enum WidgetCatalog {
             return ""
         case "media":
             return ""
+        case "audioOutput":
+            return (item.optionBool("showName") ?? true) ? "Speakers" : ""
+        case "micMute":
+            return (item.optionBool("showLabel") ?? false) ? "Mic" : ""
+        case "pomodoro":
+            let mins = max(1, min(120, Int((item.optionDouble("workMinutes") ?? 25).rounded())))
+            return String(format: "%02d:00", mins)
+        case "nowPlaying":
+            return "Now Playing"
+        case "appDock":
+            return "App Dock"
         default:
             return descriptor(for: item.type)?.displayName ?? item.type
         }

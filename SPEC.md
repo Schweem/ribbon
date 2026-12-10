@@ -1,6 +1,6 @@
-# TouchBar Canvas — Architecture & Baseline Spec (v1.3.0 Shipped)
+# TouchBar Canvas — Architecture & Baseline Spec (v1.4.0 Shipped)
 
-> **Status:** v1.3.0 Foundation + Passes 1–6 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, native SwiftUI Settings, Launch at Login & Visual Layout Editor, Pass 5 power/optimization/hygiene, compositor corner respect, modular `app/Tests/` suite, and Pass 6 local Unix domain socket IPC server, in-memory push telemetry, and companion `tbc` CLI).
+> **Status:** v1.4.0 Foundation + Passes 1–7 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, native SwiftUI Settings, Launch at Login & Visual Layout Editor, Pass 5 power/optimization/hygiene, compositor corner respect, modular `app/Tests/` suite, Pass 6 local Unix domain socket IPC server + `tbc` CLI, and Pass 7 rich daily-driver widgets, event-driven services, `controls` Quick Tools overhaul & zero-dependency telemetry scripts).
 
 > **Goal:** An extensible, config-driven Touch Bar engine on macOS with stock-parity controls, live hot-reload, OLED protection (pixel shift + idle dim), and dynamic context switching—designed so custom modules, external telemetry, and future GUI/IPC layers sit cleanly on top of the same core.
 
@@ -22,8 +22,8 @@
 ```text
 touchbar-canvas/
 ├── README.md
-├── SPEC.md                             # This file (v1.3.0 shipped baseline)
-├── NEXT_PASS_SPEC.md                   # Pass 7 handover spec (ready to execute)
+├── SPEC.md                             # This file (v1.4.0 shipped baseline)
+├── NEXT_PASS_SPEC.md                   # Pass 7 handover spec (implemented in v1.4.0)
 ├── app/
 │   ├── Info.plist
 │   ├── Resources/
@@ -39,7 +39,11 @@ touchbar-canvas/
 │       ├── Actions.swift               # ActionConfig + ActionRunner (state, keystroke, mediaKey, shell, app, url, lock)
 │       ├── WidgetCore.swift            # TouchBarWidget, ResolvedTheme, WidgetContext, WidgetRegistry, TouchTile, PillLabel, ScrubPillView, ExpandableScrubView, ScrubBarView
 │       ├── SystemServices.swift        # VolumeService (CoreAudio), PolledLevelService, BrightnessService (DisplayServices), KeyboardBrightnessService (CoreBrightness), BatteryService (IOKit), SystemKeyPoster
-│       ├── StockWidgets.swift          # Built-in widgets: esc, ScrubControlWidget (volume/brightness/kbBrightness), media, clock, battery, button, stateButton, label, spacer
+│       ├── AudioDeviceService.swift    # Event-driven CoreAudio output switcher & hardware/gain-fallback microphone mute service
+│       ├── PomodoroService.swift       # Stateful Pomodoro focus timer engine & active-only coalesced 1s timer service
+│       ├── NowPlayingService.swift     # Multi-backend Now Playing metadata service (MediaRemote + lazy running-player osascript)
+│       ├── StockWidgets.swift          # Built-in stock-parity widgets + WidgetRegistry registration
+│       ├── RichWidgets.swift           # Rich daily-driver widgets: audioOutput, micMute, pomodoro, nowPlaying, appDock
 │       ├── TelemetryWidget.swift       # Scriptable file-watched, command-polled, and IPC-pushed JSON telemetry/meter widget
 │       ├── IPCProtocol.swift           # Shared NDJSON IPC protocol, socket path resolver, and TelemetryPayload types
 │       ├── IPCTelemetryStore.swift     # In-memory pub/sub store for live push telemetry over IPC
@@ -64,6 +68,7 @@ touchbar-canvas/
 │       ├── CatalogAndSystemTests.swift # PixelShifter, stepped fallback, WidgetCatalog & diagnostics
 │       ├── Pass5Tests.swift            # Idle-dim decision, overlay poll schedule, clock alignment & corner metrics
 │       ├── IPCTests.swift              # IPCProtocol, IPCTelemetryStore/.ipc widget, IPCRouter & AF_UNIX server tests
+│       ├── Pass7Tests.swift            # AudioDeviceService, PomodoroEngine, NowPlayingService, AppDockModel, catalog & script tests
 │       └── TestMain.swift              # @main entry point running all suites
 ├── cli/
 │   └── main.swift                      # Zero-dependency companion `tbc` CLI (built with IPCProtocol.swift only)
@@ -72,6 +77,9 @@ touchbar-canvas/
 ├── examples/
 │   ├── mock-ai-usage.sh                # File-mode multi-segment telemetry example
 │   ├── disk-free.sh                    # Command-mode telemetry example
+│   ├── git-status.sh                   # Zero-dependency Git branch & dirty/ahead-behind telemetry script
+│   ├── system-stats.sh                 # Zero-dependency macOS CPU & RAM multi-segment telemetry script
+│   ├── claude-code-hook.sh             # Live `tbc push` hook helper for Claude Code / CLI coding agents
 │   └── tbc-integrations.md             # Copy-pasteable tmux, Neovim, AI agent, and Raycast `tbc` recipes
 └── scripts/
     ├── build.sh                        # Single swiftc build + codesign + bundle assembly
@@ -169,11 +177,14 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 * **`BrightnessService` (DisplayServices):** Runtime `dlopen` of `DisplayServicesGetBrightness` / `DisplayServicesSetBrightness` targeting the cached built-in display (`CGDisplayIsBuiltin`, invalidated on screen parameter changes), with NX key fallback.
 * **`KeyboardBrightnessService` (CoreBrightness):** Runtime `dlopen` of `KeyboardBrightnessClient` (`brightnessForKeyboard:` / `setBrightness:forKeyboard:`) with unavailable (`< 0`) guard and NX key fallback.
 * **`BatteryService` & `BatteryPowerSourceMonitor` (IOKit.ps):** Reads percentage, charging state, and AC power status on demand, with event-driven `IOPSNotificationCreateRunLoopSource` notifications (60s coalesced timer fallback).
+* **`AudioDeviceService` (`AudioDeviceService.swift`):** 100% event-driven CoreAudio output device enumerator/switcher and microphone mute controller (uses settable `kAudioDevicePropertyMute` on input scope when available, falling back cleanly to saving/zeroing/restoring input gain via `VirtualMainVolume` / `VolumeScalar`). Registers HAL listeners only while subscribed.
+* **`PomodoroService` (`PomodoroService.swift`):** Stateful focus timer backed by pure `PomodoroEngine` (`work` → `shortBreak` / `longBreak`), persisting across Touch Bar state switches. Runs its coalesced 1s timer (`tolerance = 0.15s`) strictly while ticking (zero timers when idle or paused) and plays a subtle `"Glass"` chime on phase completion.
+* **`NowPlayingService` (`NowPlayingService.swift`):** Multi-backend track/artist metadata service combining best-effort `MediaRemote.framework` (macOS 15.0–15.3) with a lazy running-player `osascript` backend (`Spotify`, `Music`, `TV`) for macOS 15.4+. Zero subprocesses when no supported player is running, pauses during idle dim, records Automation `-1743` denials per bundle ID for the session, and skips redundant subscriber notifications when metadata is unchanged.
 * **`SystemKeyPoster`:** Posts synthetic `CGEvent` keyboard events, NX system-defined media keys, and accumulated stepped fallbacks.
 
 ---
 
-## 6. Built-In Widgets (`StockWidgets.swift` & `TelemetryWidget.swift`)
+## 6. Built-In Widgets (`StockWidgets.swift`, `RichWidgets.swift` & `TelemetryWidget.swift`)
 
 | `type` | Styles / Visuals | Key `options` |
 |---|---|---|
@@ -181,9 +192,14 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 | `volume` | `expand` (inline expanding slider), `pill` (scrub pill with `fill`/`line` gauge), `bar` (always-visible slider) | `style`, `expandedWidth`, `fillStyle`, `showBar`, `showPercent`, `barWidth`, `tapAction` (`"mute"`), `iconSize` |
 | `brightness` | Same 3 styles (`expand`, `pill`, `bar`) for built-in display brightness | `style`, `expandedWidth`, `fillStyle`, `showBar`, `showPercent`, `barWidth`, `tapAction` (`"toggle"`), `iconSize` |
 | `kbBrightness` | Same 3 styles (`expand`, `pill`, `bar`) for keyboard backlight | Same as `brightness` |
+| `audioOutput` | Event-driven OLED pill showing active CoreAudio output icon + name; tap cycles outputs, long-press opens Sound Settings | `showName`, `shortName`, `maxWidth`, `exclude`, `iconSize` |
+| `micMute` | Event-driven hardware mic mute toggle with unmistakable red muted state; long-press opens Sound Settings | `showLabel`, `mutedColor`, `activeColor`, `iconSize`, `minWidth` |
 | `media` | `grouped` (unified 3-segment capsule), `full` (3 separate pills), or default compact play/pause + swipe | `style`, `segmentWidth`, `iconSize` |
+| `nowPlaying` | Live track/artist pill; tap play/pause, swipe right/left for next/prev, long-press activates player app | `showArtist`, `maxWidth`, `hideWhenIdle`, `placeholder`, `iconSize` |
 | `clock` | Monospaced `NSTextField` aligned to minute boundaries (1s when seconds shown) | `format` (default `"HH:mm"`), `fontSize` |
 | `battery` | Dynamic SF Symbol + `%`, color-coded charging/low, event-driven IOKit updates, cleanly detaches when hidden | `onlyOnBattery`, `hideWhenFull` |
+| `pomodoro` | Stateful focus timer pill with optional 2pt progress bar; tap start/pause, long-press reset | `workMinutes`, `shortBreakMinutes`, `longBreakMinutes`, `sessionsBeforeLongBreak`, `playSound`, `showProgressBar`, `iconSize` |
+| `appDock` | Event-driven (`NSWorkspace`) horizontal dock of running MRU and/or pinned macOS app icons with active highlight & running dots | `mode` (`"running"`\|`"pinned"`\|`"pinnedAndRunning"`), `apps`, `excludeBundleIds`, `maxApps`, `iconSize`, `showRunningIndicator`, `toggleHideOnActive` |
 | `button` | `PillLabel` with SF Symbol and/or text | `label`, `symbol`, `minWidth`, `iconSize` |
 | `stateButton` | `PillLabel` highlighted when `target` is active | `label`, `symbol`, `target`, `minWidth`, `iconSize` |
 | `label` | Static text/symbol display | `text`, `symbol`, `fontSize` |
@@ -225,22 +241,25 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 - [x] Unified icon system: menu bar template glyph (with error/warning dot), Control Strip tray icon, compiled `AppIcon.icns`.
 - [x] `TelemetryWidget` (`file` + `command` modes, multi-segment payloads, staleness, `autoColor`) + `examples/mock-ai-usage.sh` & `examples/disk-free.sh`.
 
-### Hardening & Feature Passes 1–6
+### Hardening & Feature Passes 1–7
 - [x] **Pass 1:** Fixed lifecycle cleanup, muted downward scrub edge case, state override handling, and telemetry pipe race/timeout cleanup.
 - [x] **Pass 2:** Extracted shared `FileWatcher`, `PolledLevelService`, and unified `ScrubControlWidget`; added `systemOverlay` screenshot yield; expanded `scripts/test.sh` and added `scripts/install.sh`.
 - [x] **Pass 3 (Phase 3):** Enforced `-swift-version 6` strict concurrency in `build.sh` & `test.sh` (`@MainActor PrivateTB`); fixed `toggleNative()` from app-rule `native`, `TelemetryWidget` identical-bytes rewrite staleness refresh, and `ActionRunner.runShell` stdio/`PATH` hygiene; extracted `ScreenshotOverlayMonitor.swift`; added `.gitignore` and untracked `build/`; expanded `scripts/test.sh` across `ConfigStore`, `StateManager`, `TelemetryWidget`, and `FileWatcher`.
 - [x] **Pass 4:** Added native SwiftUI **Settings…** & Visual Layout Editor (`SettingsWindowController`, `SettingsModel`, 4 modular tabs), `SMAppService` Launch at Login (`LaunchAtLogin.swift`), metadata-driven `WidgetCatalog.swift`, generalized `ConfigStore.save(_:)` / debounced `applyAndScheduleSave` / `AppConfig` mutation helpers, and Pass 4 unit checks in `scripts/test.sh`.
 - [x] **Pass 5:** Fixed HID-aware idle-dim wake loop and clean Control Strip tray teardown; added universal timer coalescing (`timer.tolerance`), minute-aligned `ClockWidget`, event-driven `BatteryPowerSourceMonitor` (IOKit), pause-aware `PolledLevelService` with `BrightnessService` display ID caching, zero-resident-polling `ScreenshotOverlayMonitor`, `TelemetryWidget` command-mode byte-diffing, Settings UI `NSConvolutionOverride1` corner-radius respect, and modular `app/Tests/` suite.
 - [x] **Pass 6:** Added local Unix domain socket IPC server (`IPCProtocol`, `IPCServer`, `IPCRouter`), in-memory push telemetry (`IPCTelemetryStore` + `telemetry` `"source": "ipc"` mode), zero-dependency `tbc` CLI (`cli/main.swift`), `--install-cli` symlink support, `examples/tbc-integrations.md`, and `IPCTests` unit/e2e test suite.
+- [x] **Pass 7:** Shipped five rich daily-driver widgets (`audioOutput`, `micMute`, `nowPlaying`, `pomodoro`, `appDock`) backed by event-driven/lifecycle-safe services (`AudioDeviceService`, `PomodoroService`, `NowPlayingService`); overhauled the default `controls` ("Quick Tools") tab; registered all 5 widgets in `WidgetCatalog` with OLED layout previews; added zero-dependency telemetry provider scripts (`examples/git-status.sh`, `examples/system-stats.sh`, `examples/claude-code-hook.sh`) and `Pass7Tests`.
 
 ---
 
 ## 9. Roadmap
 
-### Planned Multi-Pass Sequence (Post-Pass 6)
-With Pass 6 shipping external IPC and the `tbc` CLI, one pass remains in the current sequence:
+### Completed Post-v1.1 Multi-Pass Sequence
+All four planned post-v1.1 passes have now shipped (v1.4.0):
+* **Pass 4 (shipped):** In-App Settings, Launch at Login & Visual Layout Editor.
+* **Pass 5 (shipped):** Power, Optimization, Hygiene & Settings Compositor Corner Respect.
 * **Pass 6 (shipped):** External IPC & CLI (`tbc`).
-* **Pass 7 — Rich Built-In Widgets & `controls` Tab Overhaul:** Now Playing, audio output / mic-mute switcher, App Dock, Pomodoro timer, and real AI quota / git status providers—replacing the redundant sliders currently on the `controls` tab.
+* **Pass 7 (shipped):** Rich Daily-Driver Widgets (`audioOutput`, `micMute`, `nowPlaying`, `pomodoro`, `appDock`), `controls` Quick Tools overhaul, and zero-dependency telemetry scripts.
 
 ### Product Positioning & Differentiation (vs. MTMR)
 * **Note for upcoming passes:** Identify and sharpen a clear core differentiator vs. **MTMR** (*My TouchBar My Rules*), which already covers JSON-configured Touch Bar presets and AppleScript/shell widgets. Potential angles to evaluate in Passes 5–7:

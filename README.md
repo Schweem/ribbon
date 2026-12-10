@@ -46,11 +46,24 @@ Edits hot-reload automatically (~150ms debounce, including symlinked configs). I
 
 You can also toggle native Touch Bar passthrough per app directly from the menu bar (**Use Native Touch Bar for \<App\>**).
 
-See [config/default-config.json](config/default-config.json) for the full default setup (including `main`, Option-peek `controls`, and `native` stock passthrough).
+See [config/default-config.json](config/default-config.json) for the full default setup (including `main`, Option-peek `controls` "Quick Tools", and `native` stock passthrough).
+
+### Built-In Daily-Driver Widgets
+
+Alongside stock-parity controls (`brightness`, `kbBrightness`, `volume`, `media`, `clock`, `battery`, `esc`, `button`, `stateButton`, `label`, `spacer`), TouchBar Canvas ships five rich daily-driver widgets configurable via **Settings → States & Layout** or JSON:
+- **`audioOutput`:** Event-driven CoreAudio output switcher (Speakers ↔ AirPods ↔ USB DAC); tap to cycle, long-press to open macOS Sound Settings.
+- **`micMute`:** One-tap hardware microphone mute toggle with unmistakable red muted pill state and input-gain fallback for built-in/USB mics.
+- **`nowPlaying`:** Live track & artist pill (MediaRemote + lazy running-player fallback for Spotify/Music/TV); tap to play/pause, swipe to skip, long-press to focus the player.
+- **`pomodoro`:** Stateful focus timer with optional progress underline that keeps counting across Touch Bar state switches; tap to start/pause, long-press to reset.
+- **`appDock`:** Zero-polling (`NSWorkspace`) dock of running MRU and/or pinned macOS app icons with active highlight and running indicators.
 
 ### Scriptable Telemetry (`telemetry`)
 
-Add file-watched or command-polled JSON status/gauge tiles without any external dependencies compiled into the app. See [examples/mock-ai-usage.sh](examples/mock-ai-usage.sh) and [examples/disk-free.sh](examples/disk-free.sh):
+Add file-watched, command-polled, or IPC-pushed JSON status/gauge tiles without any external dependencies compiled into the app. Ready-to-use zero-dependency scripts in `examples/`:
+- [examples/git-status.sh](examples/git-status.sh) — Git branch + dirty/ahead-behind indicator (`command` mode)
+- [examples/system-stats.sh](examples/system-stats.sh) — Multi-segment CPU & RAM gauges (`command` mode)
+- [examples/claude-code-hook.sh](examples/claude-code-hook.sh) — Live `tbc push` hook helper for Claude Code / CLI agents (`ipc` mode)
+- [examples/disk-free.sh](examples/disk-free.sh) & [examples/mock-ai-usage.sh](examples/mock-ai-usage.sh) — Disk space & file-watched multi-segment examples
 
 ```json
 {
@@ -110,5 +123,5 @@ See [examples/tbc-integrations.md](examples/tbc-integrations.md) for tmux, Neovi
 
 ## Architecture & Roadmap
 
-- [SPEC.md](SPEC.md) — Current v1.3.0 shipped architecture, config schema, services, built-in widgets, telemetry, Settings & Visual Layout Editor, external IPC & `tbc` CLI, modular `app/Tests/`, and Pass 7 roadmap.
-- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 7 handover spec (Rich Daily-Driver Widgets & `controls` Tab Overhaul).
+- [SPEC.md](SPEC.md) — Current v1.4.0 shipped architecture, config schema, services, built-in widgets, telemetry, Settings & Visual Layout Editor, external IPC & `tbc` CLI, and modular `app/Tests/`.
+- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 7 implementation spec (shipped in v1.4.0).

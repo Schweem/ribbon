@@ -58,15 +58,15 @@
     },
     {
       "id": "controls",
-      "name": "System Controls",
+      "name": "Quick Tools",
       "items": [
-        { "type": "brightness", "width": 170, "options": { "style": "bar", "showPercent": true } },
-        { "type": "spacer", "width": 10 },
-        { "type": "kbBrightness", "width": 170, "options": { "style": "bar", "showPercent": true } },
-        { "type": "spacer", "width": 10 },
-        { "type": "volume", "width": 170, "options": { "style": "bar", "showPercent": true } },
+        { "type": "audioOutput", "options": { "shortName": true, "maxWidth": 130 } },
+        { "type": "micMute", "options": { "showLabel": false } },
+        { "type": "pomodoro", "options": { "workMinutes": 25, "shortBreakMinutes": 5 } },
         { "type": "flexibleSpace" },
-        { "type": "button", "options": { "symbol": "lock.fill", "minWidth": 54 }, "onTap": { "action": "lockScreen" } },
+        { "type": "nowPlaying", "options": { "showArtist": true, "maxWidth": 200 } },
+        { "type": "flexibleSpace" },
+        { "type": "button", "options": { "symbol": "lock.fill", "minWidth": 48 }, "onTap": { "action": "lockScreen" } },
         { "type": "stateButton", "options": { "label": "Stock", "target": "native" }, "onTap": { "action": "toggleNative" } }
       ]
     },

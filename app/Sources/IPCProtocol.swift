@@ -6,7 +6,7 @@ import Foundation
 
 enum IPCConstants {
     static let maxRequestBytes = 65_536
-    static let cliVersion = "1.3.0"
+    static let cliVersion = "1.4.0"
 
     static func defaultSocketPath(
         environment: [String: String] = ProcessInfo.processInfo.environment

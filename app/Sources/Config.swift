@@ -455,26 +455,28 @@ struct AppConfig: Codable, Equatable, Sendable {
             ),
             StateConfig(
                 id: "controls",
-                name: "System Controls",
+                name: "Quick Tools",
                 items: [
-                    ItemConfig(type: "brightness", width: 170, options: [
-                        "style": .string("bar"),
-                        "showPercent": .bool(true)
+                    ItemConfig(type: "audioOutput", options: [
+                        "shortName": .bool(true),
+                        "maxWidth": .number(130)
                     ]),
-                    ItemConfig(type: "spacer", width: 10),
-                    ItemConfig(type: "kbBrightness", width: 170, options: [
-                        "style": .string("bar"),
-                        "showPercent": .bool(true)
+                    ItemConfig(type: "micMute", options: [
+                        "showLabel": .bool(false)
                     ]),
-                    ItemConfig(type: "spacer", width: 10),
-                    ItemConfig(type: "volume", width: 170, options: [
-                        "style": .string("bar"),
-                        "showPercent": .bool(true)
+                    ItemConfig(type: "pomodoro", options: [
+                        "workMinutes": .number(25),
+                        "shortBreakMinutes": .number(5)
+                    ]),
+                    ItemConfig(type: "flexibleSpace"),
+                    ItemConfig(type: "nowPlaying", options: [
+                        "showArtist": .bool(true),
+                        "maxWidth": .number(200)
                     ]),
                     ItemConfig(type: "flexibleSpace"),
                     ItemConfig(
                         type: "button",
-                        options: ["symbol": .string("lock.fill"), "minWidth": .number(54)],
+                        options: ["symbol": .string("lock.fill"), "minWidth": .number(48)],
                         onTap: ActionConfig(action: "lockScreen")
                     ),
                     ItemConfig(

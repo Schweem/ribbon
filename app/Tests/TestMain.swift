@@ -28,6 +28,9 @@ struct TestMain {
         try IPCTests.run()
         print("[PASS] IPCTests")
 
+        try Pass7Tests.run(repoRoot: repoRoot)
+        print("[PASS] Pass7Tests")
+
         print("All TouchBar Canvas unit checks passed.")
     }
 }

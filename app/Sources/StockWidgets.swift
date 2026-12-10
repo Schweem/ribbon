@@ -45,6 +45,11 @@ enum StockWidgets {
         registry.register("spacer") { item, _ in SpacerWidget(item: item) }
         registry.register("telemetry") { item, ctx in TelemetryWidget(item: item, context: ctx) }
         registry.register("meter") { item, ctx in TelemetryWidget(item: item, context: ctx) }
+        registry.register("audioOutput") { item, ctx in AudioOutputWidget(item: item, context: ctx) }
+        registry.register("micMute") { item, ctx in MicMuteWidget(item: item, context: ctx) }
+        registry.register("pomodoro") { item, ctx in PomodoroWidget(item: item, context: ctx) }
+        registry.register("nowPlaying") { item, ctx in NowPlayingWidget(item: item, context: ctx) }
+        registry.register("appDock") { item, ctx in AppDockWidget(item: item, context: ctx) }
     }
 }
 

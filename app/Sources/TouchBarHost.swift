@@ -68,6 +68,9 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private let stateManager: StateManager
     private let actions: ActionRunner
     let volumeService = VolumeService()
+    let audioDeviceService = AudioDeviceService()
+    let pomodoroService = PomodoroService()
+    let nowPlayingService = NowPlayingService()
     let brightnessService = BrightnessService()
     let kbBrightnessService = KeyboardBrightnessService()
     let ipcTelemetry = IPCTelemetryStore()
@@ -142,6 +145,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             isDimmed = false
             brightnessService.setPaused(false)
             kbBrightnessService.setPaused(false)
+            nowPlayingService.setPaused(false)
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.12
                 rootContainer.animator().alphaValue = 1.0
@@ -160,6 +164,8 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         isDimmed = false
         brightnessService.setPaused(false)
         kbBrightnessService.setPaused(false)
+        nowPlayingService.stopAll()
+        pomodoroService.stop()
         unmountAll()
         if let bar {
             PrivateTB.dismiss(bar)
@@ -200,6 +206,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         isDimmed = false
         brightnessService.setPaused(false)
         kbBrightnessService.setPaused(false)
+        nowPlayingService.setPaused(true)
         unmountAll()
     }
 
@@ -298,6 +305,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             isDimmed = false
             brightnessService.setPaused(false)
             kbBrightnessService.setPaused(false)
+            nowPlayingService.setPaused(false)
             rootContainer.alphaValue = 1.0
             pixelShifter.setPaused(true)
             if let old = bar {
@@ -311,6 +319,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         pixelShifter.setPaused(false)
         brightnessService.setPaused(false)
         kbBrightnessService.setPaused(false)
+        nowPlayingService.setPaused(false)
 
         let theme = ResolvedTheme(config.resolvedTheme)
         contentStack.spacing = theme.itemSpacing
@@ -321,6 +330,9 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             configStore: configStore,
             actions: actions,
             volume: volumeService,
+            audioDevices: audioDeviceService,
+            pomodoro: pomodoroService,
+            nowPlaying: nowPlayingService,
             brightness: brightnessService,
             kbBrightness: kbBrightnessService,
             ipcTelemetry: ipcTelemetry,
@@ -395,6 +407,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             isDimmed = false
             brightnessService.setPaused(false)
             kbBrightnessService.setPaused(false)
+            nowPlayingService.setPaused(false)
             return
         }
 
@@ -426,6 +439,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             isDimmed = true
             brightnessService.setPaused(true)
             kbBrightnessService.setPaused(true)
+            nowPlayingService.setPaused(true)
             installActivityWakeMonitors()
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.5

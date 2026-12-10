@@ -59,6 +59,9 @@ struct WidgetContext {
     let configStore: ConfigStore
     let actions: ActionRunner
     let volume: VolumeService
+    let audioDevices: AudioDeviceService
+    let pomodoro: PomodoroService
+    let nowPlaying: NowPlayingService
     let brightness: BrightnessService
     let kbBrightness: KeyboardBrightnessService
     let ipcTelemetry: IPCTelemetryStore
