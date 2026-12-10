@@ -18,12 +18,12 @@ for f in "$ROOT"/app/Tests/*.swift; do
   TESTS+=("$f")
 done
 
-swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" \
+swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos13.0" \
   "${SOURCES[@]}" "${TESTS[@]}" -o "$BIN"
 
 TBC_ROOT="$ROOT" "$BIN"
 
-swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos15.0" \
+swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos13.0" \
   "$ROOT/app/Sources/IPCProtocol.swift" "$ROOT/cli/main.swift" -o "$CLI_BIN"
 
 "$CLI_BIN" --help >/dev/null

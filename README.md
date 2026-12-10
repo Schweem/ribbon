@@ -2,12 +2,13 @@
 
 Config-driven Touch Bar replacement for macOS.
 
-Requires macOS 15+ on a Touch Bar MacBook Pro and Xcode Command Line Tools.
+Requires macOS 13+ on an Apple Silicon or Intel Touch Bar MacBook Pro and Xcode Command Line Tools (2016–2019 Intel models without a physical Esc key can add an `esc` widget).
 
 ## Build & Install
 
 ```bash
 ./scripts/build.sh                 # build build/TouchBarCanvas.app and tbc
+./scripts/build.sh --universal     # build universal arm64 + x86_64 bundle
 ./scripts/run.sh                   # build and launch
 ./scripts/install.sh --install-cli # install to /Applications and symlink tbc
 ./scripts/test.sh                  # run unit tests

@@ -4,6 +4,19 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+private extension View {
+    @ViewBuilder
+    func onValueChange<V: Equatable>(of value: V, perform action: @escaping (V) -> Void) -> some View {
+        if #available(macOS 14.0, *) {
+            onChange(of: value) { _, newValue in
+                action(newValue)
+            }
+        } else {
+            onChange(of: value, perform: action)
+        }
+    }
+}
+
 @MainActor
 private final class LayoutTabUIState: ObservableObject {
     @Published var idDraft: String = ""
@@ -27,7 +40,7 @@ struct SettingsLayoutTab: View {
             ui.idDraft = model.selectedStateId
             ui.idRenameError = nil
         }
-        .onChange(of: model.selectedStateId) { _, newValue in
+        .onValueChange(of: model.selectedStateId) { newValue in
             ui.idDraft = newValue
             ui.idRenameError = nil
         }
@@ -822,12 +835,12 @@ private struct WidgetItemInspector: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: ui.showRawJSON) { _, isExpanded in
+        .onValueChange(of: ui.showRawJSON) { isExpanded in
             if isExpanded {
                 syncRawJSONFromItem()
             }
         }
-        .onChange(of: item.options) { _, _ in
+        .onValueChange(of: item.options) { _ in
             if ui.showRawJSON {
                 syncRawJSONFromItem()
             }
