@@ -18,8 +18,9 @@ swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "$
 
 SIGN_ID="${TBC_SIGN_IDENTITY:-}"
 if [ -z "$SIGN_ID" ]; then
-  if security find-identity -v -p codesigning 2>/dev/null | grep -q '"TouchBar Canvas Dev"'; then
-    SIGN_ID="TouchBar Canvas Dev"
+  FOUND_ID="$(security find-identity -v -p codesigning 2>/dev/null | grep -i '"TouchBar Canvas Dev"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+  if [ -n "$FOUND_ID" ]; then
+    SIGN_ID="$FOUND_ID"
   else
     SIGN_ID="-"
   fi
