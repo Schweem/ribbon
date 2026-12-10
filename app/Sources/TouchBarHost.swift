@@ -56,6 +56,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private var activityWakeMonitors: [Any] = []
     private var lastTouchBarInteractionAt: Date = Date()
     private(set) var isDimmed = false
+    var rootContainerAlpha: CGFloat { rootContainer.alphaValue }
     private var userPixelShiftOverride: Bool?
     private var lastConfigPixelShiftEnabled: Bool?
     private weak var expandedOwner: AnyObject?
@@ -141,15 +142,15 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     func noteUserInteraction() {
         lastTouchBarInteractionAt = Date()
         removeActivityWakeMonitors()
+        let needsUndim = isDimmed || rootContainer.alphaValue < 0.999
         if isDimmed {
             isDimmed = false
             brightnessService.setPaused(false)
             kbBrightnessService.setPaused(false)
             nowPlayingService.setPaused(false)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.12
-                rootContainer.animator().alphaValue = 1.0
-            }
+        }
+        if needsUndim {
+            setRootContainerAlpha(1.0, duration: 0.12)
         }
         resetIdleDimTimer()
     }
@@ -162,6 +163,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         idleDimTimer?.invalidate()
         idleDimTimer = nil
         isDimmed = false
+        setRootContainerAlpha(1.0, duration: 0)
         brightnessService.setPaused(false)
         kbBrightnessService.setPaused(false)
         nowPlayingService.stopAll()
@@ -195,7 +197,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         pixelShifter.isEnabled = enabled
     }
 
-    @objc private func handleSleep() {
+    @objc func handleSleep() {
         wakeDebounceWork?.cancel()
         wakeDebounceWork = nil
         stateManager.clearPeek()
@@ -204,6 +206,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         idleDimTimer?.invalidate()
         idleDimTimer = nil
         isDimmed = false
+        setRootContainerAlpha(1.0, duration: 0)
         brightnessService.setPaused(false)
         kbBrightnessService.setPaused(false)
         nowPlayingService.setPaused(true)
@@ -306,7 +309,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             brightnessService.setPaused(false)
             kbBrightnessService.setPaused(false)
             nowPlayingService.setPaused(false)
-            rootContainer.alphaValue = 1.0
+            setRootContainerAlpha(1.0, duration: 0)
             pixelShifter.setPaused(true)
             if let old = bar {
                 PrivateTB.dismiss(old)
@@ -403,7 +406,8 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
         let dimConfig = config.resolvedIdleDim
         guard dimConfig.enabled, dimConfig.timeoutSeconds > 0, bar != nil else {
-            rootContainer.alphaValue = 1.0
+            removeActivityWakeMonitors()
+            setRootContainerAlpha(1.0, duration: 0)
             isDimmed = false
             brightnessService.setPaused(false)
             kbBrightnessService.setPaused(false)
@@ -436,14 +440,34 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         case .reschedule(let remaining):
             resetIdleDimTimer(delay: remaining)
         case .dimNow:
-            isDimmed = true
-            brightnessService.setPaused(true)
-            kbBrightnessService.setPaused(true)
-            nowPlayingService.setPaused(true)
-            installActivityWakeMonitors()
+            applyIdleDim(dimAlpha: dimConfig.dimAlpha, animated: true)
+        }
+    }
+
+    func applyIdleDim(dimAlpha: Double, animated: Bool = true) {
+        isDimmed = true
+        brightnessService.setPaused(true)
+        kbBrightnessService.setPaused(true)
+        nowPlayingService.setPaused(true)
+        installActivityWakeMonitors()
+        let targetAlpha = CGFloat(max(0.15, min(1.0, dimAlpha)))
+        setRootContainerAlpha(targetAlpha, duration: animated ? 0.5 : 0)
+    }
+
+    private func setRootContainerAlpha(_ alpha: CGFloat, duration: TimeInterval) {
+        let clamped = max(0.0, min(1.0, alpha))
+        if duration <= 0 {
+            rootContainer.layer?.removeAnimation(forKey: "opacity")
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.5
-                rootContainer.animator().alphaValue = CGFloat(max(0.15, min(1.0, dimConfig.dimAlpha)))
+                ctx.duration = 0
+                ctx.allowsImplicitAnimation = false
+                rootContainer.animator().alphaValue = clamped
+            }
+            rootContainer.alphaValue = clamped
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = duration
+                rootContainer.animator().alphaValue = clamped
             }
         }
     }

@@ -119,5 +119,37 @@ enum Pass5Tests {
         defaults.set("auto", forKey: SettingsCornerMetrics.defaultsKey)
         let invalidString = SettingsCornerMetrics.current(userDefaults: defaults)
         TestRunner.check(invalidString.overrideRadius == nil && invalidString.scale == 1.0, "non-numeric string falls back to nil")
+
+        // 5. TouchBarHost idle dim / sleep / wake opacity restoration
+        do {
+            try TestRunner.withTempDir { root in
+                let configURL = root.appendingPathComponent("dim-sleep-config.json")
+                let store = ConfigStore(configURL: configURL)
+                let sm = StateManager(config: .default)
+                let actions = ActionRunner()
+                let host = TouchBarHost(configStore: store, stateManager: sm, actions: actions)
+
+                host.applyIdleDim(dimAlpha: 0.45, animated: false)
+                TestRunner.check(host.isDimmed, "applyIdleDim marks host as dimmed")
+                TestRunner.check(abs(host.rootContainerAlpha - 0.45) < 0.01, "applyIdleDim lowers rootContainerAlpha")
+
+                host.handleSleep()
+                TestRunner.check(!host.isDimmed, "handleSleep clears isDimmed")
+                TestRunner.check(abs(host.rootContainerAlpha - 1.0) < 0.01, "handleSleep restores rootContainerAlpha to 1.0")
+
+                host.applyIdleDim(dimAlpha: 0.45, animated: false)
+                TestRunner.check(host.isDimmed && abs(host.rootContainerAlpha - 0.45) < 0.01, "re-dimming lowers rootContainerAlpha")
+
+                host.noteUserInteraction()
+                TestRunner.check(!host.isDimmed, "noteUserInteraction clears isDimmed")
+                TestRunner.check(abs(host.rootContainerAlpha - 1.0) < 0.01, "noteUserInteraction restores rootContainerAlpha to 1.0")
+
+                host.applyIdleDim(dimAlpha: 0.45, animated: false)
+                host.teardown()
+                TestRunner.check(!host.isDimmed && abs(host.rootContainerAlpha - 1.0) < 0.01, "teardown restores rootContainerAlpha to 1.0")
+            }
+        } catch {
+            TestRunner.check(false, "TouchBarHost dim/sleep test failed with error: \(error)")
+        }
     }
 }
