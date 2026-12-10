@@ -342,6 +342,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             theme: theme
         )
 
+        var flexibleSpaces: [NSView] = []
         for item in state.resolvedItems {
             if item.type == "flexibleSpace" {
                 let flex = NSView(frame: .zero)
@@ -350,6 +351,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
                 flex.setContentCompressionResistancePriority(.init(1), for: .horizontal)
                 flex.heightAnchor.constraint(equalToConstant: 1).isActive = true
                 contentStack.addArrangedSubview(flex)
+                flexibleSpaces.append(flex)
                 continue
             }
 
@@ -363,6 +365,14 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
                 view.widthAnchor.constraint(equalToConstant: CGFloat(width)).isActive = true
             }
             contentStack.addArrangedSubview(view)
+        }
+
+        if flexibleSpaces.count > 1, let firstFlex = flexibleSpaces.first {
+            for flex in flexibleSpaces.dropFirst() {
+                let equalWidth = flex.widthAnchor.constraint(equalTo: firstFlex.widthAnchor)
+                equalWidth.priority = .init(20)
+                equalWidth.isActive = true
+            }
         }
 
         for widget in activeWidgets {

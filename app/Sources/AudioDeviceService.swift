@@ -112,6 +112,20 @@ final class AudioDeviceService {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
 
+        var candidate = trimmed
+
+        // Strip leading possessive owner prefix like "Alex's " or "Alex’s "
+        if let spaceIdx = candidate.firstIndex(of: " ") {
+            let firstWord = candidate[..<spaceIdx]
+            if firstWord.count >= 3 && (firstWord.hasSuffix("'s") || firstWord.hasSuffix("’s")) {
+                let rest = candidate[candidate.index(after: spaceIdx)...]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rest.isEmpty {
+                    candidate = rest
+                }
+            }
+        }
+
         let prefixes = [
             "MacBook Pro ",
             "MacBook Air ",
@@ -123,7 +137,6 @@ final class AudioDeviceService {
             "Built-in ",
         ]
 
-        var candidate = trimmed
         for prefix in prefixes {
             if candidate.count > prefix.count,
                candidate.lowercased().hasPrefix(prefix.lowercased()) {

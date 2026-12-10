@@ -28,6 +28,8 @@ final class CompactPillView: NSView {
         cornerRadius: CGFloat = 6,
         minWidth: CGFloat? = nil,
         maxWidth: CGFloat? = nil,
+        fixedIconWidth: CGFloat? = nil,
+        labelCompressionResistance: NSLayoutConstraint.Priority = .init(600),
         monospacedDigits: Bool = true
     ) {
         self.iconSize = iconSize
@@ -43,6 +45,9 @@ final class CompactPillView: NSView {
         iconView.contentTintColor = color
         iconView.setContentHuggingPriority(.required, for: .horizontal)
         iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        if let fixedIconWidth, fixedIconWidth > 0 {
+            iconView.widthAnchor.constraint(equalToConstant: fixedIconWidth).isActive = true
+        }
 
         label.stringValue = title
         label.font = monospacedDigits
@@ -52,7 +57,7 @@ final class CompactPillView: NSView {
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
         label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(labelCompressionResistance, for: .horizontal)
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -82,7 +87,7 @@ final class CompactPillView: NSView {
         let leading = stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 9)
         let trailing = stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -9)
         let hugWidth = widthAnchor.constraint(equalTo: stack.widthAnchor, constant: 18)
-        hugWidth.priority = .init(200)
+        hugWidth.priority = .init(450)
 
         var constraints: [NSLayoutConstraint] = [
             leading,
@@ -203,8 +208,10 @@ final class AudioOutputWidget: TouchBarWidget {
             iconSize: iconSize,
             height: theme.pillHeight,
             cornerRadius: theme.cornerRadius,
-            minWidth: showName ? nil : theme.minButtonWidth,
+            minWidth: item.width == nil ? (showName ? 72 : theme.minButtonWidth) : nil,
             maxWidth: maxW,
+            fixedIconWidth: ceil(iconSize + 4),
+            labelCompressionResistance: .init(650),
             monospacedDigits: false
         )
 
@@ -295,6 +302,7 @@ final class MicMuteWidget: TouchBarWidget {
             height: theme.pillHeight,
             cornerRadius: theme.cornerRadius,
             minWidth: minW,
+            labelCompressionResistance: .required,
             monospacedDigits: false
         )
 
@@ -398,7 +406,9 @@ final class PomodoroWidget: TouchBarWidget {
             iconSize: iconSize,
             height: theme.pillHeight,
             cornerRadius: theme.cornerRadius,
-            minWidth: 74,
+            minWidth: item.width == nil ? 86 : nil,
+            fixedIconWidth: ceil(iconSize + 4),
+            labelCompressionResistance: .required,
             monospacedDigits: true
         )
 
@@ -500,6 +510,8 @@ final class NowPlayingWidget: TouchBarWidget {
             cornerRadius: theme.cornerRadius,
             minWidth: 72,
             maxWidth: item.width == nil ? resolvedMaxW : nil,
+            fixedIconWidth: ceil(iconSize + 2),
+            labelCompressionResistance: .init(350),
             monospacedDigits: false
         )
 

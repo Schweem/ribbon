@@ -78,6 +78,9 @@ enum Pass7Tests {
         TestRunner.check(AudioDeviceService.shortDeviceName("MacBook Pro Speakers") == "Speakers", "shortens MacBook Pro Speakers")
         TestRunner.check(AudioDeviceService.shortDeviceName("External Headphones") == "Headphones", "shortens External Headphones")
         TestRunner.check(AudioDeviceService.shortDeviceName("  AirPods Pro  ") == "AirPods Pro", "trims AirPods Pro")
+        TestRunner.check(AudioDeviceService.shortDeviceName("Alex's AirPods Pro") == "AirPods Pro", "strips ASCII possessive prefix")
+        TestRunner.check(AudioDeviceService.shortDeviceName("Alex’s AirPods Max") == "AirPods Max", "strips curly possessive prefix")
+        TestRunner.check(AudioDeviceService.shortDeviceName("John’s MacBook Pro Speakers") == "Speakers", "strips possessive and hardware prefix")
 
         let list = [speakers, airpods, usbDac, virtualDev]
         TestRunner.check(
