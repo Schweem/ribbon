@@ -1,350 +1,348 @@
-# TouchBar Canvas — Pass 6 Handover Spec (External IPC & `tbc` CLI)
+# TouchBar Canvas — Pass 7 Handover Spec (Rich Daily-Driver Widgets & `controls` Tab Overhaul)
 
-> **Purpose:** Self-contained implementation spec for a fresh agent session to complete **Pass 6**: add a zero-dependency local Unix domain socket IPC server (`IPCServer` + `IPCRouter`), an in-memory push telemetry channel (`IPCTelemetryStore` + `telemetry` widget `"source": "ipc"` mode), and the companion `tbc` CLI binary (`cli/main.swift`) for state switching, live widget pushes, status inspection, and tmux/Neovim/Raycast/agent integrations.
+> **Purpose:** Self-contained implementation spec for a fresh agent session to complete **Pass 7**: ship five rich daily-driver Touch Bar widgets (`audioOutput`, `micMute`, `nowPlaying`, `pomodoro`, `appDock`) backed by clean, event-driven, lifecycle-safe services; overhaul the default `controls` tab to replace the redundant hardware sliders already present as inline expanders on `main`; add real zero-dependency telemetry provider scripts (`git-status.sh`, `system-stats.sh`, `claude-code-hook.sh`); and wire everything into `WidgetCatalog`, Settings live preview, and unit tests.
 >
-> **Roadmap Context:** Pass 6 is the third of the 4-pass post-v1.1 sequence:
+> **Roadmap Context:** Pass 7 is the fourth and final pass of the post-v1.1 sequence:
 > * **Pass 4 (shipped):** In-App Settings, Launch at Login & Visual Layout Editor
 > * **Pass 5 (shipped):** Power, Optimization, Hygiene & Settings Compositor Corner Respect
-> * **Pass 6 (this spec):** External IPC & CLI (`tbc`)
-> * **Pass 7:** Rich Daily-Driver Widgets (Now Playing, Audio Output / Mic Mute, App Dock, Pomodoro, real telemetry providers) replacing the redundant sliders on the `controls` tab
+> * **Pass 6 (shipped):** External IPC & CLI (`tbc`)
+> * **Pass 7 (this spec):** Rich Daily-Driver Widgets & `controls` Tab Overhaul
 >
-> **Baseline:** Read [README.md](README.md) and [SPEC.md](SPEC.md) first. The repo sits cleanly at Pass 5 (`d2bcdef`, v1.2.1) with `./scripts/build.sh` and `./scripts/test.sh` compiling and passing with **0 warnings and 0 errors** under `-swift-version 6`.
+> **Baseline:** Read [README.md](README.md) and [SPEC.md](SPEC.md) first. The repo sits cleanly at Pass 6 (`3f42b70`, v1.3.0) with `./scripts/build.sh` and `./scripts/test.sh` compiling and passing with **0 warnings and 0 errors** under `-swift-version 6`.
 
 ---
 
 ## Global Invariants (Do Not Break)
 
-1. **Zero external dependencies.** Keep `./scripts/build.sh` and `./scripts/test.sh` as direct `swiftc -swift-version 6` invocations linking only Apple system frameworks + POSIX `Darwin` sockets + existing runtime `dlopen` bridges. Do not introduce `Package.swift` or third-party dependencies.
-2. **True Swift 6 strict concurrency.** The app (`TouchBarCanvas`), the CLI (`tbc`), and the test suite (`app/Tests/`) MUST all compile with `-swift-version 6` with **zero warnings and zero errors**.
-3. **Backwards-compatible `version: 1` JSON schema.** Existing `config.json` files continue to load unchanged. Adding `"source": "ipc"` and `"key": "<channel>"` to `telemetry` widget `options` is purely additive.
-4. **Zero idle CPU cost.** `IPCServer` MUST be purely event-driven (`DispatchSource.makeReadSource` on the listening socket) — zero timers, zero busy-wait loops.
-5. **Local-user-only security.** Bind the Unix domain socket with `0600` permissions (`chmod(path, 0o600)`) so only the current macOS user can connect, enforce a strict 64 KiB per-request size limit, and unlink the socket cleanly on shutdown.
-6. **Never break the live Touch Bar.** No regressions to Route B zero-flash state switching, Control Strip tray escape from `native`, HID-aware idle dim, OLED pixel shift, or Settings live previews.
+1. **Zero external dependencies.** Keep `./scripts/build.sh` and `./scripts/test.sh` as direct `swiftc -swift-version 6` invocations linking only Apple system frameworks (`AppKit`, `CoreAudio`, `AudioToolbox`, `IOKit`, `CoreGraphics`, `Carbon.HIToolbox`, `ApplicationServices`) plus existing runtime `dlopen` bridges. Do not introduce `Package.swift` or third-party dependencies.
+2. **True Swift 6 strict concurrency.** The app (`TouchBarCanvas`), the CLI (`tbc`), and the test suite (`app/Tests/`) MUST all compile with `-swift-version 6` with **zero warnings and zero errors**. Never create `DispatchSource` or background queue closures inside `@MainActor` methods without isolating them in a `nonisolated static` helper (Swift 6 inserts `_dispatch_assert_queue(main)` on closures inheriting `@MainActor`).
+3. **Backwards-compatible `version: 1` JSON schema.** Existing `~/.config/touchbar-canvas/config.json` files MUST continue to load unchanged. Never auto-overwrite an existing user config file; the overhauled `controls` state applies to fresh installs (`default-config.json` / `AppConfig.default`) and **Settings → General → Reset to Defaults**.
+4. **Zero wasted idle CPU & strict lifecycle hygiene.**
+   * `AudioDeviceService` and `AppDockWidget` MUST be 100% event-driven (CoreAudio property listeners & `NSWorkspace` notifications) — zero polling timers.
+   * `PomodoroService` MUST run its coalesced 1s timer ONLY while actively ticking (zero timers when idle or paused).
+   * `NowPlayingService` MUST pause polling during idle dim, avoid spawning subprocesses when no supported player is running, stop querying a player for the session if macOS Automation permission (`-1743`) is denied, and skip redundant UI redraws when metadata is unchanged.
+   * Every widget MUST clean up its subscriptions/observers in `unmount()`.
+5. **Never break existing Touch Bar behavior.** Preserve Route B zero-flash state switching, Control Strip tray escape from `native`, HID-aware idle dim, OLED pixel shift, `tbc` IPC, and Settings live previews.
 
 ---
 
-## Step 1 — Shared IPC Protocol & Socket Path (`app/Sources/IPCProtocol.swift`)
+## Step 1 — `AudioDeviceService` + `audioOutput` & `micMute` Widgets
 
 ### Goal
-Define a clean, `Codable`, `Sendable` NDJSON protocol shared by both `TouchBarCanvas` (`app/Sources/`) and `tbc` (`cli/main.swift`).
+Provide instant, 100% public CoreAudio switching of macOS audio output devices (e.g., MacBook Speakers ↔ AirPods ↔ USB DAC) and one-tap hardware microphone mute with live mute indicator.
 
 ### Files
-* **New:** `app/Sources/IPCProtocol.swift`
-
-### Spec
-1. **Socket path resolution (`IPCConstants`):**
-   * `static let maxRequestBytes = 65_536`
-   * `static func defaultSocketPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> String`:
-     * If `environment["TBC_SOCKET"]` is non-empty, expand tilde and return it.
-     * Otherwise return `"/tmp/touchbar-canvas-\(getuid()).sock"` (short, well below macOS's 104-byte `sun_path` limit, and never pollutes `~/.config/touchbar-canvas` dotfile repos).
-2. **Request model (`IPCRequest: Codable, Equatable, Sendable`):**
-   * `let cmd: String`
-   * Optional command fields (all `nil` when unused):
-     * `let state: String?` (for `setState`)
-     * `let tab: String?` (for `openSettings`: `"general" | "appearance" | "triggers" | "layout"`)
-     * `let key: String?` (for `pushTelemetry`, `clearTelemetry`)
-     * `let payload: TelemetryPayload?` (for `pushTelemetry`)
-   * Supported `cmd` values:
-     * `"ping"`
-     * `"status"`
-     * `"listStates"`
-     * `"setState"`
-     * `"clearManual"`
-     * `"toggleNative"`
-     * `"reload"`
-     * `"openSettings"`
-     * `"pushTelemetry"`
-     * `"clearTelemetry"`
-3. **Response models (`Codable, Equatable, Sendable`):**
-   * `IPCStateSummary`:
-     * `let id: String`
-     * `let name: String`
-     * `let isNative: Bool`
-     * `let isActive: Bool`
-   * `IPCFrontmostApp`:
-     * `let bundleId: String`
-     * `let name: String`
-   * `IPCStatusData`:
-     * `let version: String`
-     * `let effectiveState: String`
-     * `let defaultState: String`
-     * `let activeLayer: String` (`"systemOverlay" | "peek" | "manual" | "appRule" | "default"`)
-     * `let manualState: String?`
-     * `let appRuleState: String?`
-     * `let peekState: String?`
-     * `let systemOverlayState: String?`
-     * `let frontmostApp: IPCFrontmostApp?`
-     * `let states: [IPCStateSummary]`
-     * `let pixelShiftEnabled: Bool`
-     * `let isDimmed: Bool`
-     * `let accessibilityTrusted: Bool`
-     * `let configPath: String`
-     * `let lastError: String?`
-     * `let lastWarning: String?`
-     * `let pushedTelemetryKeys: [String]`
-   * `IPCResponse`:
-     * `let ok: Bool`
-     * `let message: String?` (short human-friendly confirmation, e.g. `"pong"`, `"Switched to 'controls'"`, `"Pushed telemetry to 'claude'"`)
-     * `let error: String?`
-     * `let status: IPCStatusData?`
-     * `let states: [IPCStateSummary]?`
-     * `let effectiveState: String?`
-   * Convenience static constructors:
-     * `IPCResponse.ok(_ message: String? = nil, effectiveState: String? = nil, status: IPCStatusData? = nil, states: [IPCStateSummary]? = nil)`
-     * `IPCResponse.fail(_ error: String)`
-4. **Ensure `TelemetryPayload` & `TelemetrySegment` are accessible to `cli/main.swift`:**
-   * Move `TelemetrySegment` and `TelemetryPayload` definitions into `IPCProtocol.swift` (or keep them in a standalone `Sendable` section of `IPCProtocol.swift` with `Equatable` conformance added) so `cli/main.swift` can compile by including only `app/Sources/IPCProtocol.swift` + `cli/main.swift` — keeping `tbc` fast to build with zero AppKit dependency!
-
----
-
-## Step 2 — In-Memory Push Telemetry Store & `TelemetryWidget` IPC Mode
-
-### Goal
-Allow external scripts, tmux hooks, Neovim plugins, and AI coding agents to push live JSON status/gauge updates directly into mounted `telemetry` widgets over IPC with zero disk writes and zero polling.
-
-### Files
-* **New:** `app/Sources/IPCTelemetryStore.swift`
+* **New:** `app/Sources/AudioDeviceService.swift`
+* **New:** `app/Sources/RichWidgets.swift` (will host all 5 Pass 7 widgets cleanly, keeping `StockWidgets.swift` focused on core stock-parity widgets)
 * **Edit:**
   * `app/Sources/WidgetCore.swift`
   * `app/Sources/TouchBarHost.swift`
-  * `app/Sources/TelemetryWidget.swift`
-  * `app/Sources/WidgetCatalog.swift`
+  * `app/Sources/StockWidgets.swift` (register new widget types in `StockWidgets.registerAll(in:)`)
+  * `app/Tests/TestSupport.swift`
 
 ### Spec
-1. **`IPCTelemetryStore` (`app/Sources/IPCTelemetryStore.swift`):**
-   * `@MainActor final class IPCTelemetryStore`:
-     * `struct Entry: Equatable, Sendable { let payload: TelemetryPayload; let rawBytes: Data; let receivedAt: TimeInterval }`
-     * `private var entries: [String: Entry] = [:]`
-     * `private var subscribers: [String: [UUID: (Entry?) -> Void]] = [:]`
-     * `var keys: [String] { entries.keys.sorted() }`
-     * `func entry(for key: String) -> Entry?`
-     * `func push(key: String, payload: TelemetryPayload, now: TimeInterval = Date().timeIntervalSince1970)`:
-       * Encode `payload` deterministically (`JSONEncoder` with `.sortedKeys`) to `rawBytes`.
-       * Update `entries[key] = Entry(payload: payload, rawBytes: rawBytes, receivedAt: now)`.
-       * Notify all subscribers registered for `key` with the new `Entry`.
-     * `func clear(key: String)`:
-       * Remove `entries[key]`.
-       * Notify all subscribers registered for `key` with `nil`.
-     * `func addSubscriber(key: String, id: UUID, handler: @escaping (Entry?) -> Void)`:
-       * Store `handler` under `subscribers[key]?[id]`.
-       * Immediately invoke `handler(entries[key])` so newly mounted widgets (e.g. after switching states) render the latest pushed value with zero flicker.
-     * `func removeSubscriber(key: String, id: UUID)`:
-       * Remove `id` from `subscribers[key]`; prune empty inner dictionary.
-2. **Wire `IPCTelemetryStore` through `TouchBarHost` and `WidgetContext`:**
-   * Add `let ipcTelemetry = IPCTelemetryStore()` on `TouchBarHost`.
-   * Add `let ipcTelemetry: IPCTelemetryStore` to `WidgetContext` in `WidgetCore.swift` (and update `TouchBarHost.apply()` + `TestSupport.makeTestWidgetContext(root:)`).
-   * Expose `private(set) var isDimmed = false` on `TouchBarHost` so `IPCStatusData` can report `isDimmed` cleanly.
-3. **Add `.ipc(key: String)` mode to `TelemetryWidget` (`app/Sources/TelemetryWidget.swift`):**
-   * Extend `SourceMode` with `case ipc(String)`.
-   * Add `private let ipcSubscriberId = UUID()`.
-   * In `init(item:context:)`:
-     * If `explicitSource == "ipc"` (or `explicitSource == nil && item.optionString("key") != nil`):
-       * Read `key = item.optionString("key")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""`.
-       * Set `mode = key.isEmpty ? .none : .ipc(key)`.
-   * In `mount()`:
-     * For `.ipc(let key)`:
-       * Subscribe to `context.ipcTelemetry.addSubscriber(key: key, id: ipcSubscriberId) { [weak self] entry in self?.applyIPCEntry(entry) }`.
-       * Call `startStalenessTimer()` (only checks staleness every 30s with 5s tolerance).
-   * In `unmount()`:
-     * If `case .ipc(let key) = mode`: call `context.ipcTelemetry.removeSubscriber(key: key, id: ipcSubscriberId)`.
-   * Add internal `@discardableResult func applyIPCEntry(_ entry: IPCTelemetryStore.Entry?, now: TimeInterval = Date().timeIntervalSince1970) -> Bool`:
-     * If `entry == nil`: clear `lastRawBytes`, `lastPayload`, `lastPayloadReceivedAt`, call `renderPlaceholder()`, return `true`.
-     * If `let lastRawBytes, lastRawBytes == entry.rawBytes, let payload = lastPayload`:
-       * Update `lastPayloadReceivedAt = entry.receivedAt`.
-       * Check `let stale = isStale(payload, now: now)`. If `stale != lastRenderedStale`, call `renderPayload(payload, now: now)` and return `true`.
-       * Otherwise return `false` (skip redundant view rebuild!).
-     * Otherwise store `lastRawBytes = entry.rawBytes`, `lastPayload = entry.payload`, `lastPayloadReceivedAt = entry.receivedAt`, call `renderPayload(entry.payload, now: now)`, return `true`.
-   * Note: `isStale` in `.ipc` mode uses `payload.updatedAt ?? lastPayloadReceivedAt` (same non-file branch it already has!).
-4. **Update `WidgetCatalog.swift`:**
-   * Add `"ipc"` (`"IPC Push (tbc)"`) to `telemetry`'s `"source"` enum option choices.
-   * Add `"key"` (`"IPC Key"`, `.string`, placeholder `"claude"`, help `"Channel key for tbc push <key> when source is 'ipc'"`) to `telemetry`'s options list.
+1. **`AudioDeviceService` (`app/Sources/AudioDeviceService.swift`):**
+   * Pure value models (`Equatable, Sendable`):
+     * `enum AudioTransportKind: String, Equatable, Sendable { case builtIn, bluetooth, usb, hdmi, displayPort, airPlay, aggregate, virtual, unknown }`
+     * `struct AudioOutputDevice: Equatable, Sendable`:
+       * `let id: AudioDeviceID`
+       * `let uid: String`
+       * `let name: String`
+       * `let transport: AudioTransportKind`
+     * `struct AudioOutputState: Equatable, Sendable`:
+       * `let devices: [AudioOutputDevice]`
+       * `let defaultDeviceID: AudioDeviceID`
+       * `var currentDevice: AudioOutputDevice? { devices.first { $0.id == defaultDeviceID } }`
+     * `struct MicMuteState: Equatable, Sendable`:
+       * `let deviceID: AudioDeviceID`
+       * `let deviceName: String?`
+       * `let isMuted: Bool`
+       * `let isSupported: Bool`
+   * Pure testable static helpers on `AudioDeviceService`:
+     * `static func transportKind(from raw: UInt32) -> AudioTransportKind` (maps `kAudioDeviceTransportTypeBuiltIn`, `Bluetooth`/`BluetoothLE`, `USB`, `HDMI`, `DisplayPort`, `AirPlay`, `Aggregate`, `Virtual`).
+     * `static func symbolName(for device: AudioOutputDevice) -> String`:
+       * `.bluetooth` → if lowercased name contains `"airpods"` return `"airpodspro"` (or `"airpodsmax"` if `"max"`), else `"headphones"`.
+       * `.builtIn` → `"laptopcomputer"` (or `"speaker.wave.2.fill"`).
+       * `.usb` → `"cable.connector"`.
+       * `.hdmi`, `.displayPort` → `"display"`.
+       * `.airPlay` → `"airplayaudio"`.
+       * otherwise → `"hifispeaker.fill"`.
+     * `static func shortDeviceName(_ name: String) -> String`:
+       * Strips verbose boilerplate like `"MacBook Pro Speakers"` → `"Speakers"`, `"External Headphones"` → `"Headphones"`, trimming whitespace cleanly.
+     * `static func nextOutputDevice(currentID: AudioDeviceID, devices: [AudioOutputDevice], excludeNames: [String] = []) -> AudioOutputDevice?`:
+       * Filters out devices whose name matches any case-insensitive substring in `excludeNames`.
+       * Returns the next device cyclically after `currentID` (or the first eligible device if `currentID` isn't found). Returns `nil` if `< 2` eligible devices (or returns the sole eligible device if `currentID` isn't it).
+   * `@MainActor final class AudioDeviceService`:
+     * Separate subscriber maps for output (`outputSubscribers`) and mic (`micSubscribers`).
+     * Registers CoreAudio `AudioObjectPropertyListenerBlock` on `kAudioObjectSystemObject` for `kAudioHardwarePropertyDevices`, `kAudioHardwarePropertyDefaultOutputDevice`, and `kAudioHardwarePropertyDefaultInputDevice` ONLY when at least one subscriber exists; removes all listeners when both subscriber maps become empty.
+     * Also listens to `kAudioDevicePropertyMute` and `kAudioDevicePropertyVolumeScalar` on the active default input device (`kAudioDevicePropertyScopeInput`) while `micSubscribers` is non-empty, detaching/reattaching cleanly on default input device changes.
+     * `func setDefaultOutputDevice(_ deviceID: AudioDeviceID) -> Bool`: sets `kAudioHardwarePropertyDefaultOutputDevice` on `kAudioObjectSystemObject` and refreshes state.
+     * `func cycleOutputDevice(excludeNames: [String] = [])`: finds next device via `Self.nextOutputDevice(...)` and switches to it.
+     * `func toggleMicMute()`:
+       * If active input device supports settable `kAudioDevicePropertyMute` on `kAudioDevicePropertyScopeInput` (element `0` / main or channel `1`), toggle it.
+       * Fallback (for built-in / USB mics without a settable hardware mute property): read/write `kAudioDevicePropertyVolumeScalar` (or `kAudioHardwareServiceDeviceProperty_VirtualMainVolume`) on `kAudioDevicePropertyScopeInput`, caching the last non-zero input gain (`savedInputVolumes[uid]`, default `0.75`) so unmuting restores the prior mic gain cleanly!
+2. **`AudioOutputWidget` (`type: "audioOutput"` in `RichWidgets.swift`):**
+   * Options:
+     * `showName: Bool` (default `true`)
+     * `shortName: Bool` (default `true` — uses `AudioDeviceService.shortDeviceName`)
+     * `maxWidth: Double` (default `130`, clamped `60...240`)
+     * `exclude: String` or `[String]` (comma-separated or JSON array of device name substrings to skip when cycling)
+     * `iconSize: Double`
+   * Visuals: `PillLabel` (or compact icon + single-line truncating label inside OLED pill) showing active output device SF Symbol + name.
+   * Gestures (`handlesConfigGestures = true`):
+     * Tap: calls `item.onTap` if configured, otherwise `context.audioDevices.cycleOutputDevice(excludeNames:)`.
+     * Long-press: calls `item.onLongPress` if configured, otherwise opens macOS Sound Settings (`x-apple.systempreferences:com.apple.Sound-Settings.extension`).
+3. **`MicMuteWidget` (`type: "micMute"` in `RichWidgets.swift`):**
+   * Options:
+     * `showLabel: Bool` (default `false` — compact icon-only pill by default; when `true`, shows `"Muted"` / `"Mic"` or short device name)
+     * `mutedColor: String` (default `"red"`)
+     * `activeColor: String` (default theme foreground)
+     * `iconSize: Double`
+     * `minWidth: Double`
+   * Visuals:
+     * Unmuted: `mic.fill`, subtle default pill background & foreground color.
+     * Muted: `mic.slash.fill`, red-tinted foreground (`mutedColor`) + subtle translucent red pill tint (`NSColor.systemRed.withAlphaComponent(0.24)`) so mute state is unmistakable at a glance.
+   * Gestures (`handlesConfigGestures = true`):
+     * Tap: calls `item.onTap` if configured, otherwise `context.audioDevices.toggleMicMute()`.
+     * Long-press: calls `item.onLongPress` if configured, otherwise opens Sound Input Settings (`x-apple.systempreferences:com.apple.Sound-Settings.extension`).
 
 ---
 
-## Step 3 — `IPCRouter` & Event-Driven Unix Socket `IPCServer`
+## Step 2 — `PomodoroService` & `pomodoro` Focus Timer Widget
 
 ### Goal
-Expose all runtime controls over a local Unix domain socket with clean Swift 6 concurrency and full testability.
+Add a stateful, OLED-friendly Pomodoro focus timer that survives Touch Bar state switches (e.g. peeking `controls` → returning to `main` or `native` keeps the countdown running).
 
 ### Files
-* **New:** `app/Sources/IPCServer.swift`
+* **New:** `app/Sources/PomodoroService.swift`
 * **Edit:**
-  * `app/Sources/StateManager.swift`
-  * `app/Sources/main.swift`
+  * `app/Sources/RichWidgets.swift` (add `PomodoroWidget`)
+  * `app/Sources/WidgetCore.swift` & `app/Sources/TouchBarHost.swift` (own & inject `PomodoroService`)
+  * `app/Tests/TestSupport.swift`
 
 ### Spec
-1. **Expose active layer helper on `StateManager` (`StateManager.swift`):**
-   * Add computed property:
-     ```swift
-     var activeLayerName: String {
-         if systemOverlayStateId != nil { return "systemOverlay" }
-         if peekStateId != nil { return "peek" }
-         if manualStateId != nil { return "manual" }
-         if appRuleStateId != nil { return "appRule" }
-         return "default"
-     }
-     ```
-2. **`IPCRouter` (`app/Sources/IPCServer.swift`):**
-   * `@MainActor final class IPCRouter`:
-     * Initialized with `(configStore: ConfigStore, stateManager: StateManager, host: TouchBarHost, onOpenSettings: ((SettingsTab?) -> Void)? = nil)`.
-     * `func handle(_ request: IPCRequest) -> IPCResponse`:
-       * `"ping"` → `.ok("pong")`
-       * `"status"` → builds `IPCStatusData` from `configStore`, `stateManager`, `host`, `host.ipcTelemetry.keys`, `Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"`, `AXIsProcessTrusted()`. Returns `.ok(status: data)`.
-       * `"listStates"` → maps `configStore.currentConfig.states` to `[IPCStateSummary]` with `isActive: state.id == stateManager.effectiveStateId`. Returns `.ok(states: list)`.
-       * `"setState"` → validates non-empty `request.state` and `configStore.currentConfig.state(for: id) != nil` (returning `.fail("Unknown state '\(id)'")` if missing); calls `stateManager.selectManual(id)`; returns `.ok("Switched to '\(id)'", effectiveState: stateManager.effectiveStateId)`.
-       * `"clearManual"` → calls `stateManager.clearManual()`; returns `.ok("Cleared manual override", effectiveState: stateManager.effectiveStateId)`.
-       * `"toggleNative"` → verifies a native state exists (else `.fail("No native state configured")`); calls `stateManager.toggleNative()`; returns `.ok("Toggled native state", effectiveState: stateManager.effectiveStateId)`.
-       * `"reload"` → calls `configStore.reload(force: true)`; if `let err = configStore.lastError` returns `.fail(err)`, else `.ok("Reloaded config", effectiveState: stateManager.effectiveStateId)`.
-       * `"openSettings"` → parses optional `request.tab` via `SettingsTab(rawValue:)` (rejecting unknown tab names with `.fail(...)`), invokes `onOpenSettings?(parsedTab)`, returns `.ok("Opened Settings")`.
-       * `"pushTelemetry"` → validates non-empty trimmed `key` and non-nil `payload`; calls `host.ipcTelemetry.push(key: key, payload: payload)`; returns `.ok("Pushed telemetry to '\(key)'")`.
-       * `"clearTelemetry"` → validates non-empty trimmed `key`; calls `host.ipcTelemetry.clear(key: key)`; returns `.ok("Cleared telemetry '\(key)'")`.
-       * Any other `cmd` → `.fail("Unknown command '\(request.cmd)'")`.
-3. **`IPCServer` (`app/Sources/IPCServer.swift`):**
-   * `@MainActor final class IPCServer`:
-     * Properties: `let socketPath: String`, `private let router: IPCRouter`, `private var listenFD: Int32 = -1`, `private var acceptSource: DispatchSourceRead?`, `private let ioQueue = DispatchQueue(label: "com.local.touchbarcanvas.ipc", qos: .userInitiated)`.
-     * `func start() -> Bool`:
-       * Guard `listenFD == -1`.
-       * Ensure parent directory exists.
-       * Remove stale socket file if present (`unlink(socketPath)`).
-       * Create `socket(AF_UNIX, SOCK_STREAM, 0)`, set `SO_NOSIGPIPE` = 1 and `O_NONBLOCK`.
-       * Populate `sockaddr_un` (validate UTF-8 byte count fits in `sun_path` minus NUL terminator; fail cleanly if too long).
-       * `bind(...)`, `chmod(socketPath, 0o600)`, `listen(fd, 16)`.
-       * Create `DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)` whose event handler drains `accept(fd, nil, nil)` in a loop until `EAGAIN`/`EWOULDBLOCK`, handling each accepted client fd on `ioQueue` (with `SO_NOSIGPIPE`, 1.0s `SO_RCVTIMEO`/`SO_SNDTIMEO`).
-       * For each client connection:
-         * Read bytes up to `\n` or EOF, capped at `IPCConstants.maxRequestBytes`. If oversized, write `.fail("Request exceeds 64 KiB limit")` and close.
-         * Decode `IPCRequest` via `JSONDecoder`. On decode error, write `.fail("Invalid JSON request: ...")` and close.
-         * Hop synchronously or asynchronously onto `@MainActor` (`DispatchQueue.main.async { MainActor.assumeIsolated { ... } }`) to call `router.handle(req)`, then write JSON-encoded `IPCResponse` + `"\n"` and `close(clientFD)` back on `ioQueue`.
-         * Note: keep the client handling helper `nonisolated static` so Swift 6 strict concurrency has zero warnings!
-     * `func stop()`:
-       * Cancel `acceptSource` (`acceptSource?.cancel(); acceptSource = nil`), close `listenFD` in cancel handler (or synchronously if no source), reset `listenFD = -1`, and `unlink(socketPath)`.
-4. **Wire into `AppDelegate` (`app/Sources/main.swift`):**
-   * Add `private var ipcServer: IPCServer?`.
-   * In `applicationDidFinishLaunching` (after `host.start(...)`):
-     ```swift
-     let router = IPCRouter(
-         configStore: configStore,
-         stateManager: stateManager,
-         host: host,
-         onOpenSettings: { [weak self] tab in
-             self?.settingsController.show(tab: tab)
-         }
-     )
-     let server = IPCServer(socketPath: IPCConstants.defaultSocketPath(), router: router)
-     if !server.start() {
-         fputs("Warning: IPC server failed to bind at \(server.socketPath)\n", stderr)
-     }
-     ipcServer = server
-     ```
-   * Note: verify `SettingsWindowController.show(tab: SettingsTab? = nil)` — if `show()` currently takes no arguments, add optional `tab: SettingsTab? = nil` parameter that sets `model.selectedTab = tab` when non-nil!
-   * In `teardownAndFlush()`: call `ipcServer?.stop(); ipcServer = nil` before `host.teardown()`.
+1. **Pure State Machine (`PomodoroConfig`, `PomodoroPhase`, `PomodoroSnapshot`, `PomodoroEngine` in `PomodoroService.swift`):**
+   * `struct PomodoroConfig: Equatable, Sendable`:
+     * `var workSeconds: Int = 25 * 60`
+     * `var shortBreakSeconds: Int = 5 * 60`
+     * `var longBreakSeconds: Int = 15 * 60`
+     * `var sessionsBeforeLongBreak: Int = 4`
+   * `enum PomodoroPhase: String, Equatable, Sendable { case idle, work, shortBreak, longBreak }`
+   * `struct PomodoroSnapshot: Equatable, Sendable`:
+     * `let phase: PomodoroPhase`
+     * `let remainingSeconds: Int`
+     * `let totalSeconds: Int`
+     * `let isPaused: Bool`
+     * `let completedWorkSessions: Int`
+     * Computed `progress: Double` (`0...1` elapsed fraction, `0` when idle or `totalSeconds <= 0`).
+     * Computed `formattedTime: String` (`"MM:SS"` using `%02d:%02d`).
+   * `struct PomodoroEngine: Equatable, Sendable`:
+     * `mutating func startOrToggle()`:
+       * `.idle` → starts `.work` with `workSeconds`, `isPaused = false`.
+       * active phase → toggles `isPaused`.
+     * `mutating func reset()` → returns to `.idle`, `remainingSeconds = config.workSeconds`, `isPaused = false`, `completedWorkSessions = 0`.
+     * `mutating func skipPhase()` → advances `.work` → `.shortBreak` (or `.longBreak` when `(completedWorkSessions + 1) % sessionsBeforeLongBreak == 0`), `.shortBreak`/`.longBreak` → `.work` (starts paused or immediately — start running for seamless flow, or `.idle`? Start next phase running so skip feels crisp!).
+     * `@discardableResult mutating func tick(elapsedSeconds: Int = 1) -> PomodoroPhase?`:
+       * No-op if `.idle` or `isPaused`.
+       * Decrements `remainingSeconds`; when `<= 0`, increments `completedWorkSessions` (if finishing `.work`), transitions to the next phase (paused at the start of the break/next work session so the user taps to start, OR auto-starts configurable — default: transitions to next phase with `isPaused = true` so a missed chime doesn't silently burn through a break!), and returns the completed phase so the service can play a chime.
+2. **`@MainActor final class PomodoroService`:**
+   * Owns `private var engine = PomodoroEngine()`.
+   * `var snapshot: PomodoroSnapshot { engine.snapshot }`
+   * Subscriber pub/sub (`addSubscriber`, `removeSubscriber`).
+   * `configure(_ config: PomodoroConfig, playSound: Bool)` (updates config without clobbering an actively running countdown; when `.idle`, updates displayed `remainingSeconds`).
+   * Uses a single coalesced 1s `Timer` (`tolerance = 0.15`) that runs ONLY when `engine.isTicking` (`phase != .idle && !isPaused`), invalidating immediately on pause, reset, or phase completion.
+   * On phase completion, plays `NSSound(named: NSSound.Name("Glass"))?.play()` when `playSound == true`.
+   * Exposes `startOrToggle()`, `reset()`, `skipPhase()`.
+3. **`PomodoroWidget` (`type: "pomodoro"` in `RichWidgets.swift`):**
+   * Options:
+     * `workMinutes: Double` (default `25`, clamped `1...120`)
+     * `shortBreakMinutes: Double` (default `5`, clamped `1...60`)
+     * `longBreakMinutes: Double` (default `15`, clamped `1...60`)
+     * `sessionsBeforeLongBreak: Double` (default `4`, clamped `1...12`)
+     * `playSound: Bool` (default `true`)
+     * `showProgressBar: Bool` (default `true` — thin 2pt bottom progress underline or compact inline bar)
+     * `iconSize: Double`
+   * Visuals:
+     * `.idle`: `timer` icon + `"25:00"` in muted default foreground.
+     * `.work` (running): `flame.fill` + monospaced `MM:SS` in coral/orange (`systemOrange` / custom `item.color`).
+     * `.shortBreak` / `.longBreak` (running): `cup.and.saucer.fill` + `MM:SS` in `systemGreen`.
+     * Paused: `pause.fill` + `MM:SS` in `systemYellow` (or dimmed phase color).
+   * Gestures (`handlesConfigGestures = true`):
+     * Tap: `context.pomodoro.startOrToggle()` (unless `item.onTap` overrides).
+     * Long-press: `context.pomodoro.reset()` (unless `item.onLongPress` overrides).
 
 ---
 
-## Step 4 — Companion `tbc` CLI (`cli/main.swift`) & Build/Install Integration
+## Step 3 — `NowPlayingService` & `nowPlaying` Widget
 
 ### Goal
-Ship a fast, zero-dependency `tbc` command-line tool built alongside `TouchBarCanvas.app` for terminal, tmux, Neovim, Raycast, and shell-script workflows.
+Display the currently playing track/artist in a sleek Touch Bar pill with tap-to-play/pause and swipe-to-skip, working reliably on macOS 15.4+ despite Apple's MediaRemote private entitlement restrictions.
+
+### Files
+* **New:** `app/Sources/NowPlayingService.swift`
+* **Edit:**
+  * `app/Sources/RichWidgets.swift` (add `NowPlayingWidget`)
+  * `app/Sources/WidgetCore.swift` & `app/Sources/TouchBarHost.swift` (own, pause during idle dim, and inject `NowPlayingService`)
+  * `app/Tests/TestSupport.swift`
+
+### Spec
+1. **Models & Pure Helpers (`NowPlayingService.swift`):**
+   * `struct NowPlayingInfo: Equatable, Sendable`:
+     * `let title: String`
+     * `let artist: String?`
+     * `let appName: String?`
+     * `let isPlaying: Bool`
+     * `var isEmpty: Bool { title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }`
+   * Pure testable formatting & parsing helpers:
+     * `static func formatDisplayText(_ info: NowPlayingInfo, showArtist: Bool, maxChars: Int = 36) -> String`:
+       * Joins `title` and `artist` cleanly (`"\(title) — \(artist)"` when `showArtist && artist non-empty`, else `title`), truncating cleanly with `"…"` if exceeding `maxChars`.
+     * `static func parseAppleScriptResponse(_ raw: String, appName: String) -> NowPlayingInfo?`:
+       * Parses unit-separator (`\u{1F}`) delimited `<state>\u{1F}<title>\u{1F}<artist>` output from `osascript`, returning `nil` when stopped or title is empty.
+2. **`@MainActor final class NowPlayingService`:**
+   * Multi-backend resolution (all zero external dependencies):
+     1. **IPC override (`ipcTelemetry` key `"nowPlaying"` optional or direct push):** If the user pushes to `tbc push nowPlaying` (or future IPC), we can leave `telemetry` `"key": "nowPlaying"` separate and keep `NowPlayingService` self-contained.
+     2. **Best-effort `MediaRemote.framework` probe (macOS 15.0–15.3):** Attempt runtime `dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY)` for `MRMediaRemoteGetNowPlayingInfo` + `MRMediaRemoteRegisterForNowPlayingNotifications`. If it yields a non-empty track, use it event-driven! (Safely no-ops on macOS 15.4+ where MediaRemote returns empty for non-entitled binaries.)
+     3. **Lazy running-player `osascript` backend (macOS 15.4+ reliable fallback):**
+        * Checks `NSWorkspace.shared.runningApplications` for known players in priority order: `com.spotify.client` ("Spotify"), `com.apple.Music` ("Music"), `com.apple.TV` ("TV").
+        * If **no** supported player is currently running, does **zero** subprocess spawns and publishes `nil` immediately!
+        * When at least one supported player IS running AND `subscribers` is non-empty AND `!isPaused`:
+          * Runs a lightweight `/usr/bin/osascript` query on `.utility` queue (2s timeout, killed cleanly on unmount/teardown, never overlapping).
+          * If stderr contains `-1743` (not authorized to send Apple events / Automation denied), records that bundle ID in `deniedBundleIds` for the rest of the session so it NEVER repeatedly prompts or spams failures!
+          * Compares raw stdout bytes / decoded `NowPlayingInfo` and notifies subscribers ONLY when `info != currentInfo`.
+        * Coalesced poll interval: `4.0s` (`tolerance = 1.0s`), plus immediate refresh when `NSWorkspace` launches/terminates a supported player or after a user tap/swipe on the widget (`0.35s` delayed refresh so play/pause/skip reflects immediately!).
+        * Exposes `setPaused(_ paused: Bool)` wired into `TouchBarHost`'s idle-dim pause/resume alongside `brightnessService` and `kbBrightnessService`!
+3. **`NowPlayingWidget` (`type: "nowPlaying"` in `RichWidgets.swift`):**
+   * Options:
+     * `showArtist: Bool` (default `true`)
+     * `maxWidth: Double` (default `200`, clamped `80...360`)
+     * `hideWhenIdle: Bool` (default `false` — when `true`, collapses width / hides pill cleanly when nothing is playing, same pattern as `BatteryWidget`)
+     * `placeholder: String` (default `"Not Playing"`)
+     * `iconSize: Double`
+   * Visuals:
+     * OLED pill with leading SF Symbol (`pause.fill` when playing, `play.fill` when paused, `music.note` when idle) + single-line `NSTextField` (`byTruncatingTail`) bounded by `maxWidth`.
+   * Gestures (`handlesConfigGestures = true`):
+     * Tap: calls `item.onTap` if configured, otherwise `SystemKeyPoster.postMediaKey(SystemKeyPoster.nxPlay)` + schedules quick `nowPlaying.refreshSoon()`.
+     * Horizontal swipe (`TouchTile` `onPanDelta` with `>= 28pt` threshold per gesture): right → `nxNext`, left → `nxPrev` + `nowPlaying.refreshSoon()`.
+     * Long-press: calls `item.onLongPress` if configured, otherwise activates the active player app (`NSWorkspace`) if known.
+
+---
+
+## Step 4 — `AppDockWidget` (`appDock`)
+
+### Goal
+Provide an event-driven, zero-polling Touch Bar app dock showing running apps and/or user-pinned favorite apps with crisp app icons and active-app indicator.
+
+### Files
+* **Edit:**
+  * `app/Sources/RichWidgets.swift` (add `AppDockModel` + `AppDockWidget`)
+  * `app/Sources/StockWidgets.swift` (register `"appDock"`)
+
+### Spec
+1. **Pure Selection & Ordering Logic (`AppDockEntry`, `AppDockMode`, `AppDockModel` in `RichWidgets.swift`):**
+   * `enum AppDockMode: String, Equatable, Sendable { case running, pinned, pinnedAndRunning }`
+   * `struct AppDockEntry: Equatable, Sendable`:
+     * `let bundleId: String`
+     * `let name: String`
+     * `let isRunning: Bool`
+     * `let isActive: Bool`
+   * `static func parseBundleList(_ raw: JSONValue?) -> [String]`:
+     * Accepts either `.array([.string(...)])` or comma-separated `.string("com.apple.Safari, com.apple.Terminal")`, trimming whitespace and dropping empties.
+   * `static func selectEntries(mode: AppDockMode, pinnedBundleIds: [String], runningApps: [AppDockEntry], mruOrder: [String], excludeBundleIds: Set<String>, maxApps: Int) -> [AppDockEntry]`:
+     * Deduplicates by `bundleId`, respects `excludeBundleIds`, preserves pinned order for pinned entries, sorts running entries by `mruOrder` (most recently activated first, falling back to input order), and caps at `max(1, min(12, maxApps))`.
+2. **`AppDockWidget` (`type: "appDock"`):**
+   * `managesOwnWidth = true`, `handlesConfigGestures = true`.
+   * Options:
+     * `mode: String` (`"running"` | `"pinned"` | `"pinnedAndRunning"`, default `"running"`)
+     * `apps: String` / `[String]` (pinned bundle IDs or `/Applications/Foo.app` paths)
+     * `excludeBundleIds: String` / `[String]` (optional exclusions)
+     * `maxApps: Double` (default `6`, clamped `1...12`)
+     * `iconSize: Double` (default `18`, clamped `14...24`)
+     * `showRunningIndicator: Bool` (default `true` — subtle 3pt dot under running apps in pinned modes; subtle brighter pill highlight on active frontmost app)
+     * `toggleHideOnActive: Bool` (default `false` — tapping already-frontmost app hides it when `true`)
+   * Event-driven lifecycle:
+     * In `mount()`: subscribes to `NSWorkspace.shared.notificationCenter` for `didLaunchApplicationNotification`, `didTerminateApplicationNotification`, `didActivateApplicationNotification`, `didHideApplicationNotification`, `didUnhideApplicationNotification`. Updates an internal MRU list on activation and rebuilds the compact horizontal `NSStackView` of icon tiles.
+     * In `unmount()`: removes all `NSWorkspace` observers cleanly.
+   * Tap behavior:
+     * If running and already active and `toggleHideOnActive`: calls `runningApp.hide()`.
+     * Else if running: calls `runningApp.activate()`.
+     * Else (pinned & not running): launches via `NSWorkspace.shared.urlForApplication(withBundleIdentifier:)` + `openApplication(at:configuration:)`.
+
+---
+
+## Step 5 — `controls` Tab Overhaul, `WidgetCatalog`, Real Telemetry Providers, Tests & Docs
+
+### Goal
+Replace the redundant sliders on `controls` with the new Pass 7 daily-driver widgets, register all 5 widgets in `WidgetCatalog`, ship 3 real telemetry scripts in `examples/`, add thorough unit tests (`Pass7Tests.swift`), bump version to `1.4.0`, and update docs.
 
 ### Files
 * **New:**
-  * `cli/main.swift`
-  * `examples/tbc-integrations.md`
+  * `examples/git-status.sh`
+  * `examples/system-stats.sh`
+  * `examples/claude-code-hook.sh`
+  * `app/Tests/Pass7Tests.swift`
 * **Edit:**
-  * `scripts/build.sh`
-  * `scripts/install.sh`
-
-### Spec
-1. **CLI Argument Parsing & Commands (`cli/main.swift`):**
-   * Global options (accepted before or after subcommand where unambiguous):
-     * `--socket <path>` (overrides `TBC_SOCKET` / default socket)
-     * `--json` (raw JSON output for scripting / `jq`)
-     * `-h`, `--help`
-     * `--version`
-   * Subcommands:
-     * `tbc ping` → sends `ping`, prints `pong` (or JSON with `--json`).
-     * `tbc status [--json]` → sends `status`, prints a concise human-readable summary (active state + layer, default state, frontmost app, pixel shift, dimmed, accessibility, config path, pushed telemetry keys, any error/warning) or pretty JSON with `--json`.
-     * `tbc states [--json]` → sends `listStates`, prints each state with `*` marking active state and `(native)` tag when native.
-     * `tbc state <id>` → if `<id> == "auto"`, sends `clearManual`; otherwise sends `setState` for `<id>`.
-     * `tbc toggle-native` → sends `toggleNative`.
-     * `tbc reload` → sends `reload`.
-     * `tbc settings [general|appearance|triggers|layout]` → sends `openSettings`.
-     * `tbc push <key> [options]` → builds a `TelemetryPayload` from either:
-       * `--json '<json>'`: decodes raw JSON string as `TelemetryPayload`
-       * `--stdin`: reads `TelemetryPayload` JSON from `stdin` (capped at 64 KiB)
-       * Flag mode: `--symbol <sf>`, `--title <str>`, `--label <str>`, `--value <str>`, `--progress <0..1>`, `--detail <str>`, `--color <spec>`, `--stale-after <sec>`, `--updated-at <unix>` (validates at least one display field or `--json`/`--stdin` is provided).
-       * Sends `pushTelemetry` with `key` and `payload`.
-     * `tbc clear <key>` → sends `clearTelemetry`.
-   * **Unix Socket Client (`IPCClient` inside `cli/main.swift`):**
-     * Connects to `socketPath` (`AF_UNIX`, `SOCK_STREAM`, 2.0s `SO_RCVTIMEO`/`SO_SNDTIMEO`, `SO_NOSIGPIPE`).
-     * If connect fails (`ENOENT` / `ECONNREFUSED`), prints actionable stderr message: `"TouchBar Canvas is not running (could not connect to \(socketPath)). Launch TouchBarCanvas.app first."` and exits `1`.
-     * Writes JSON-encoded `IPCRequest` + `"\n"`, reads response line up to `\n`/EOF, decodes `IPCResponse`.
-     * Exits `0` if `response.ok`, prints `response.error` to `stderr` and exits `1` otherwise.
-2. **Build & Install Integration:**
-   * **`scripts/build.sh`:**
-     * After compiling `TouchBarCanvas`, compile `tbc` in a second `swiftc -swift-version 6 -O` invocation using ONLY `app/Sources/IPCProtocol.swift` and `cli/main.swift` → output to `$APP/Contents/MacOS/tbc`.
-     * `codesign` signs the bundle (including `tbc` inside `Contents/MacOS/`).
-   * **`scripts/install.sh`:**
-     * Add `--install-cli` flag (and in interactive mode, offer or print the one-line symlink command) to symlink `$DEST_APP/Contents/MacOS/tbc` into `/usr/local/bin/tbc` (or `$HOME/.local/bin/tbc` if `/usr/local/bin` is not writable).
-3. **Integration Examples (`examples/tbc-integrations.md`):**
-   * Short, copy-pasteable recipes for:
-     * **tmux** (`set-hook` pushing active session/window or switching to a `tmux` state)
-     * **Neovim** (`FocusGained` / mode / LSP diagnostics push via `tbc push nvim ...`)
-     * **AI coding agent / script** (`tbc push claude --symbol sparkles --label 5h --value 82% --progress 0.82`)
-     * **Raycast Script Command** (toggle native / switch state / reload)
-
----
-
-## Step 5 — Unit Tests, Version Bump (`1.3.0`) & Documentation
-
-### Files
-* **New:** `app/Tests/IPCTests.swift`
-* **Edit:**
-  * `app/Tests/TestSupport.swift`
+  * `config/default-config.json`
+  * `app/Sources/Config.swift` (`AppConfig.default` MUST mirror `config/default-config.json`)
+  * `app/Sources/WidgetCatalog.swift`
+  * `app/Sources/IPCProtocol.swift` (`IPCConstants.cliVersion = "1.4.0"`)
   * `app/Tests/TestMain.swift`
-  * `scripts/test.sh`
-  * `app/Info.plist`
+  * `app/Tests/CatalogAndSystemTests.swift` (verify new widgets in catalog if checked)
+  * `scripts/test.sh` (add smoke checks verifying `examples/git-status.sh` and `examples/system-stats.sh` output valid JSON)
+  * `app/Info.plist` (`CFBundleShortVersionString` → `1.4.0`, `CFBundleVersion` → `5`)
   * `SPEC.md`
   * `README.md`
 
 ### Spec
-1. **New `app/Tests/IPCTests.swift`:**
-   * **`IPCProtocol` tests:**
-     * `IPCConstants.defaultSocketPath(environment:)` respects `TBC_SOCKET` override and falls back to `/tmp/touchbar-canvas-<uid>.sock`.
-     * `IPCRequest` & `IPCResponse` JSON encode/decode round-trip (including `pushTelemetry` with nested `TelemetryPayload` & `segments`).
-   * **`IPCTelemetryStore` & `TelemetryWidget` `.ipc` mode tests:**
-     * Push before mount: newly mounted `.ipc` widget immediately receives cached payload on `mount()`.
-     * Identical-bytes push skips re-render (`applyIPCEntry` returns `false`) while updating `lastPayloadReceivedAt`.
-     * Changed-bytes push re-renders (`returns true`).
-     * `clear(key:)` notifies mounted widget and resets `lastRenderedStale == nil` (placeholder).
-     * `unmount()` unsubscribes cleanly (subsequent pushes do not update unmounted widget).
-   * **`IPCRouter` tests:**
-     * `ping` → `ok == true`, `message == "pong"`.
-     * `status` → reports `effectiveState`, `activeLayer`, `states`, `pushedTelemetryKeys`.
-     * `listStates` → marks active state accurately.
-     * `setState` (valid) → switches `stateManager.effectiveStateId`; `setState` (unknown) → `ok == false`.
-     * `clearManual` → clears manual override and restores underlying layer.
-     * `toggleNative` → toggles to/from `native`.
-     * `reload` → reloads config from temp file.
-     * `pushTelemetry` / `clearTelemetry` → updates `host.ipcTelemetry.keys` and rejects empty key or missing payload.
-     * `openSettings` → invokes callback with parsed `SettingsTab`, rejects unknown tab name.
-     * Unknown `cmd` → returns `ok == false`.
-   * **End-to-end Unix Domain Socket test (`IPCServer`):**
-     * Bind `IPCServer` to a temp socket inside `TestRunner.withTempDir` (verify socket path `< 100` bytes, e.g. `/tmp/tbc-test-<short>.sock`).
-     * Verify file mode is `0600`.
-     * Connect via POSIX `AF_UNIX` client on a background queue while spinning `RunLoop.main` via `TestRunner.spinMainRunLoop`, send `{"cmd":"ping"}\n`, verify `{"ok":true,"message":"pong"}` response.
-     * Send `{"cmd":"setState","state":"controls"}\n`, verify state switched.
-     * Send malformed JSON `{bad\n`, verify `ok == false` error response without crashing server.
-     * Call `server.stop()` and verify socket file is unlinked.
-2. **Compile-check `cli/main.swift` in `scripts/test.sh`:**
-   * Also compile `app/Sources/IPCProtocol.swift` + `cli/main.swift` under `-swift-version 6` into `/tmp/tbc-test-cli`, run `--help` and `--version` smoke checks, and clean it up in `trap EXIT`.
-3. **Version & Documentation:**
-   * Bump `CFBundleShortVersionString` in `app/Info.plist` to `1.3.0` and `CFBundleVersion` to `4`.
+1. **Overhaul Default `controls` State (`config/default-config.json` & `Config.swift`):**
+   Replace the 3 redundant `bar` sliders (`brightness`, `kbBrightness`, `volume`) on `controls` with:
+   ```json
+   {
+     "id": "controls",
+     "name": "Quick Tools",
+     "items": [
+       { "type": "audioOutput", "options": { "shortName": true, "maxWidth": 130 } },
+       { "type": "micMute", "options": { "showLabel": false } },
+       { "type": "pomodoro", "options": { "workMinutes": 25, "shortBreakMinutes": 5 } },
+       { "type": "flexibleSpace" },
+       { "type": "nowPlaying", "options": { "showArtist": true, "maxWidth": 200 } },
+       { "type": "flexibleSpace" },
+       { "type": "button", "options": { "symbol": "lock.fill", "minWidth": 48 }, "onTap": { "action": "lockScreen" } },
+       { "type": "stateButton", "options": { "label": "Stock", "target": "native" }, "onTap": { "action": "toggleNative" } }
+     ]
+   }
+   ```
+   *(Keep state `id: "controls"` so existing triggers, `modifierPeeks`, `tbc state controls`, and `StateManagerTests` stay 100% compatible!)*
+2. **Register All 5 Widgets in `WidgetCatalog.swift`:**
+   * `audioOutput` (`.hardware`, symbol `"airpodspro"`, title `"Audio Out"`, typed options: `showName`, `shortName`, `maxWidth`, `exclude`, `iconSize`).
+   * `micMute` (`.hardware`, symbol `"mic.fill"`, title `"Mic"`, typed options: `showLabel`, `mutedColor`, `iconSize`, `minWidth`).
+   * `nowPlaying` (`.media`, symbol `"music.note"`, title `"Now Playing"`, typed options: `showArtist`, `maxWidth`, `hideWhenIdle`, `placeholder`, `iconSize`).
+   * `pomodoro` (`.info`, symbol `"timer"`, title `"25:00"`, typed options: `workMinutes`, `shortBreakMinutes`, `longBreakMinutes`, `sessionsBeforeLongBreak`, `playSound`, `showProgressBar`, `iconSize`).
+   * `appDock` (`.actions`, symbol `"square.grid.3x1.below.line.grid.1x2"`, title `"App Dock"`, typed options: `mode`, `apps`, `excludeBundleIds`, `maxApps`, `iconSize`, `showRunningIndicator`, `toggleHideOnActive`).
+   * Update `WidgetCatalog.displayTitle(for:)` so the Visual Layout Editor OLED preview renders realistic compact previews (e.g. `"Speakers"`, `"25:00"`, `"Now Playing"`, `"App Dock"`).
+3. **Real Telemetry Provider Scripts (`examples/`, all `chmod +x`):**
+   * `examples/git-status.sh [repo_path]`:
+     * Zero external deps (uses only `git`, `awk`/`wc` — no `jq` required!).
+     * Emits valid `TelemetryPayload` JSON: `symbol: "arrow.triangle.branch"`, `label: <branch>`, `value: "clean"` or `"+N ~M"` / `"↑A ↓B"`, `color: "green" | "orange" | "teal"`, `updatedAt: <epoch>`.
+     * Fails gracefully (placeholder JSON) when path is not a git repo.
+   * `examples/system-stats.sh`:
+     * Zero external deps (uses `sysctl`, `vm_stat`, `ps` / `top`).
+     * Emits multi-segment `TelemetryPayload` JSON with CPU % and Memory % segments (`progress` `0..1`, `autoColor`-friendly).
+   * `examples/claude-code-hook.sh`:
+     * Executable hook helper accepting `start <label>`, `tool <name>`, `done`, or `clear` and calling `tbc push claude ...` / `tbc clear claude` (auto-detecting `tbc` on `PATH` or inside `/Applications/TouchBarCanvas.app/Contents/MacOS/tbc`).
+4. **Unit Tests (`app/Tests/Pass7Tests.swift`):**
+   * `AudioDeviceService` pure helpers: `transportKind`, `symbolName` (AirPods, headphones, built-in, USB, display, AirPlay), `shortDeviceName`, `nextOutputDevice` (cycling, wrap-around, `excludeNames`, single/empty device list).
+   * `PomodoroEngine` state machine: idle → work → pause → resume → tick to 0 transitions to paused `shortBreak` & increments `completedWorkSessions` → after Nth work session transitions to `longBreak` → `skipPhase` → `reset`, `formattedTime` & `progress` bounds.
+   * `NowPlayingService` pure helpers: `formatDisplayText` (with/without artist, ellipsis truncation), `parseAppleScriptResponse` (playing, paused, stopped/empty, malformed).
+   * `AppDockModel`: `parseBundleList` (array vs comma-separated string), `selectEntries` (`running` MRU order, `pinned`, `pinnedAndRunning`, deduplication, `excludeBundleIds`, `maxApps` cap).
+   * `WidgetCatalog` + `default-config.json` parity: verify all 5 new widget types exist in `WidgetCatalog.all`, have valid `defaultItem`s, and can be instantiated by `WidgetRegistry.make(for:context:)` without falling back to `StaticWidget`.
+   * Verify `examples/git-status.sh` and `examples/system-stats.sh` execute cleanly and decode into `TelemetryPayload`!
+5. **Version Bump & Documentation:**
+   * Bump `app/Info.plist` to `1.4.0` (`CFBundleVersion` = `5`) and `IPCConstants.cliVersion` to `"1.4.0"`.
    * Update `SPEC.md`:
-     * Add `IPCProtocol.swift`, `IPCTelemetryStore.swift`, `IPCServer.swift`, `cli/main.swift`, `app/Tests/IPCTests.swift`, and `examples/tbc-integrations.md` to Section 2.
-     * Document the IPC protocol, `"source": "ipc"` telemetry mode, and `tbc` CLI.
-     * Add **Pass 6** to Section 8 and update Section 9 roadmap to show Pass 7 remaining.
-   * Update `README.md`:
-     * Add a concise **CLI & External IPC (`tbc`)** section with usage examples.
+     * Add `AudioDeviceService.swift`, `PomodoroService.swift`, `NowPlayingService.swift`, `RichWidgets.swift`, `Pass7Tests.swift`, and the 3 new `examples/*.sh` scripts to Section 2.
+     * Add the 5 new widgets to Section 6's Built-In Widgets table and document the new services in Section 5.
+     * Mark **Pass 7** shipped in Section 8 and update Section 9 roadmap cleanly.
+   * Update `README.md` to highlight the new built-in widgets (`audioOutput`, `micMute`, `nowPlaying`, `pomodoro`, `appDock`) and real telemetry scripts.
 
 ---
 
@@ -353,13 +351,16 @@ Ship a fast, zero-dependency `tbc` command-line tool built alongside `TouchBarCa
 Execute in order: **Step 1 → Step 2 → Step 3 → Step 4 → Step 5**.
 
 ### Automated Verification
-- [ ] `./scripts/build.sh` compiles both `TouchBarCanvas` and `tbc` under `-swift-version 6` with **0 warnings and 0 errors**.
-- [ ] `./scripts/test.sh` compiles `app/Sources/` + `app/Tests/` and `cli/main.swift` under `-swift-version 6` with **0 warnings and 0 errors**, and all unit test suites (including `IPCTests`) pass.
+- [ ] `./scripts/build.sh` compiles both `TouchBarCanvas` and `tbc` under `-swift-version 6` with **0 warnings and 0 errors** (and signs with `Touchbar Canvas Dev` if present).
+- [ ] `./scripts/test.sh` compiles `app/Sources/` + `app/Tests/` and `cli/main.swift` under `-swift-version 6` with **0 warnings and 0 errors**, and all unit test suites (including `Pass7Tests` and script JSON output validation) pass.
 - [ ] No external dependencies added; `git status` shows no untracked build artifacts.
 
 ### Manual Hardware Smoke Test (Before Final Commit)
-- [ ] Launch via `./scripts/run.sh` and run `build/TouchBarCanvas.app/Contents/MacOS/tbc ping` and `tbc status`: confirm instant response and accurate live state.
-- [ ] Run `tbc state controls`, `tbc state auto`, and `tbc toggle-native`: confirm Touch Bar switches cleanly with zero flash and returns to stock/custom as expected.
-- [ ] Add a `telemetry` widget with `"source": "ipc", "key": "demo"`, run `tbc push demo --symbol sparkles --label Demo --value 75% --progress 0.75`, confirm instant Touch Bar update; run `tbc clear demo` and confirm placeholder restores.
-- [ ] Run `tbc settings layout`: confirm Settings opens directly to the **States & Layout** tab.
-- [ ] Quit TouchBar Canvas and confirm `/tmp/touchbar-canvas-$(id -u).sock` is removed cleanly and `tbc ping` reports the clear "not running" error.
+- [ ] Launch via `./scripts/run.sh` (or open Settings → States & Layout to inspect/add the new widgets, or test with `TBC_CONFIG=config/default-config.json` to preview the overhauled `controls` tab without touching `~/.config/touchbar-canvas/config.json`).
+- [ ] Hold **Option** to peek `controls` (or run `tbc state controls`):
+  * Tap **Audio Output** pill: confirm macOS default output device cycles cleanly and icon/name update immediately.
+  * Tap **Mic Mute** pill: confirm red muted state toggles cleanly and persists across state switches.
+  * Tap **Pomodoro** pill: confirm countdown starts, persists when releasing Option back to `main`, pauses on second tap, and resets on long-press.
+  * Play music in Music or Spotify: confirm **Now Playing** shows track/artist, tap toggles play/pause, swipe skips track.
+- [ ] Add an **App Dock** widget in Settings → States & Layout: confirm live running app icons render crisply, tapping switches apps immediately, and launching/quitting an app updates the dock with zero polling.
+- [ ] Run `./examples/git-status.sh` and `./examples/system-stats.sh` in terminal and verify clean JSON output.

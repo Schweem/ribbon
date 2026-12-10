@@ -23,7 +23,7 @@
 touchbar-canvas/
 ├── README.md
 ├── SPEC.md                             # This file (v1.3.0 shipped baseline)
-├── NEXT_PASS_SPEC.md                   # Pass 6 handover spec (shipped)
+├── NEXT_PASS_SPEC.md                   # Pass 7 handover spec (ready to execute)
 ├── app/
 │   ├── Info.plist
 │   ├── Resources/

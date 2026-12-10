@@ -111,4 +111,4 @@ See [examples/tbc-integrations.md](examples/tbc-integrations.md) for tmux, Neovi
 ## Architecture & Roadmap
 
 - [SPEC.md](SPEC.md) — Current v1.3.0 shipped architecture, config schema, services, built-in widgets, telemetry, Settings & Visual Layout Editor, external IPC & `tbc` CLI, modular `app/Tests/`, and Pass 7 roadmap.
-- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 6 handover spec (shipped).
+- [NEXT_PASS_SPEC.md](NEXT_PASS_SPEC.md) — Pass 7 handover spec (Rich Daily-Driver Widgets & `controls` Tab Overhaul).
