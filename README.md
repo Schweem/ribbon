@@ -1,8 +1,6 @@
 # ribbon
 
-Config-driven Touch Bar replacement for macOS.
-
-(Should) work on all touch bar supported macs T1&T2.
+Config-driven Touch Bar replacement for macOS. (Should) work on all touch bar supported macs T1&T2. 
 
 ## Build & Install
 
