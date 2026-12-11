@@ -3,10 +3,12 @@ set -euo pipefail
 
 CONFIGURE_TOUCHBAR=0
 INSTALL_CLI=0
+UNIVERSAL=0
 for arg in "$@"; do
   case "$arg" in
     --configure-touchbar) CONFIGURE_TOUCHBAR=1 ;;
     --install-cli) INSTALL_CLI=1 ;;
+    --universal) UNIVERSAL=1 ;;
     *)
       echo "Unknown option: $arg" >&2
       exit 1
@@ -15,7 +17,11 @@ for arg in "$@"; do
 done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-"$ROOT/scripts/build.sh"
+if [ "$UNIVERSAL" -eq 1 ]; then
+  "$ROOT/scripts/build.sh" --universal
+else
+  "$ROOT/scripts/build.sh"
+fi
 
 DEST_DIR="/Applications"
 if [ ! -w "$DEST_DIR" ]; then
@@ -53,6 +59,10 @@ if [ "$SHOULD_LINK_CLI" -eq 1 ]; then
   mkdir -p "$CLI_BIN_DIR"
   ln -sf "$CLI_SRC" "$CLI_LINK"
   echo "Linked CLI: $CLI_LINK -> $CLI_SRC"
+  case ":$PATH:" in
+    *":$CLI_BIN_DIR:"*) ;;
+    *) echo "Note: $CLI_BIN_DIR is not on your PATH. Add it to your shell profile to run 'tbc' directly." ;;
+  esac
 else
   echo "Tip: symlink the CLI anytime with: ln -sf \"$CLI_SRC\" \"$CLI_LINK\""
 fi

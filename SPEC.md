@@ -262,7 +262,7 @@ All four planned post-v1.1 passes have now shipped (v1.4.0):
 
 ### Product Positioning & Differentiation (vs. MTMR)
 * Core differentiators vs. **MTMR** (*My TouchBar My Rules*), which covers JSON-configured Touch Bar presets and AppleScript/shell widgets:
-  * **Modern Swift 6 / macOS 15+ native foundation & zero-dependency build** (vs. legacy Objective-C/Swift 4 codebases that break on modern macOS).
+  * **Modern Swift 6 / macOS 13+ native foundation & zero-dependency build** (vs. legacy Objective-C/Swift 4 codebases that break on modern macOS).
   * **First-class visual layout editor + live OLED preview** (no hand-editing raw JSON required for daily users).
   * **Push-based live IPC (`tbc`) & file-watched telemetry** (event-driven state & meter updates for AI coding agents, tmux, Neovim, Raycast—instead of polling-heavy shell scripts).
   * **OLED burn-in protection, zero-flash Route B state switching, and native screenshot-overlay yielding** out of the box.

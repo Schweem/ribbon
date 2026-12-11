@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ARCH="$(uname -m)"
+MODULE_CACHE="${TMPDIR:-/tmp}/touchbar-canvas-swift-module-cache"
 BIN="/tmp/touchbar-canvas-tests"
 CLI_BIN="/tmp/tbc-test-cli"
 trap 'rm -f "$BIN" "$CLI_BIN"' EXIT
@@ -18,12 +19,12 @@ for f in "$ROOT"/app/Tests/*.swift; do
   TESTS+=("$f")
 done
 
-swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos13.0" \
+swiftc -swift-version 6 -O -module-cache-path "$MODULE_CACHE" -target "${ARCH}-apple-macos13.0" \
   "${SOURCES[@]}" "${TESTS[@]}" -o "$BIN"
 
 TBC_ROOT="$ROOT" "$BIN"
 
-swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${ARCH}-apple-macos13.0" \
+swiftc -swift-version 6 -O -module-cache-path "$MODULE_CACHE" -target "${ARCH}-apple-macos13.0" \
   "$ROOT/app/Sources/IPCProtocol.swift" "$ROOT/cli/main.swift" -o "$CLI_BIN"
 
 "$CLI_BIN" --help >/dev/null

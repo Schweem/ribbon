@@ -15,6 +15,13 @@ done
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/build/TouchBarCanvas.app"
 MIN_MACOS="13.0"
+MODULE_CACHE="${TMPDIR:-/tmp}/touchbar-canvas-swift-module-cache"
+
+SWIFT_MAJOR="$(swiftc --version 2>/dev/null | sed -nE 's/.*Apple Swift version ([0-9]+)\..*/\1/p' | head -n 1 || true)"
+if [ -n "$SWIFT_MAJOR" ] && [ "$SWIFT_MAJOR" -lt 6 ]; then
+  echo "Error: TouchBar Canvas requires Swift 6+ (Xcode 16+ / Command Line Tools 16+), found Swift $SWIFT_MAJOR." >&2
+  exit 1
+fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -28,8 +35,8 @@ compile_for_arch() {
   local arch="$1"
   local app_out="$2"
   local cli_out="$3"
-  swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${arch}-apple-macos${MIN_MACOS}" "$ROOT"/app/Sources/*.swift -o "$app_out"
-  swiftc -swift-version 6 -O -module-cache-path /tmp/swift-module-cache -target "${arch}-apple-macos${MIN_MACOS}" "$ROOT/app/Sources/IPCProtocol.swift" "$ROOT/cli/main.swift" -o "$cli_out"
+  swiftc -swift-version 6 -O -module-cache-path "$MODULE_CACHE" -target "${arch}-apple-macos${MIN_MACOS}" "$ROOT"/app/Sources/*.swift -o "$app_out"
+  swiftc -swift-version 6 -O -module-cache-path "$MODULE_CACHE" -target "${arch}-apple-macos${MIN_MACOS}" "$ROOT/app/Sources/IPCProtocol.swift" "$ROOT/cli/main.swift" -o "$cli_out"
 }
 
 if [ "$UNIVERSAL" -eq 1 ]; then

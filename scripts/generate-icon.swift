@@ -1,5 +1,5 @@
 // Generates app/Resources/AppIcon.icns via CoreGraphics + iconutil.
-// Usage: swift -module-cache-path /tmp/swift-module-cache scripts/generate-icon.swift
+// Usage: swift -module-cache-path "${TMPDIR:-/tmp}/touchbar-canvas-swift-module-cache" scripts/generate-icon.swift
 
 import AppKit
 
