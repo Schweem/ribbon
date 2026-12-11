@@ -14,7 +14,7 @@ enum StockWidgets {
             ScrubControlWidget.makeBrightness(
                 item: item,
                 context: ctx,
-                defaultAccent: .systemYellow,
+                defaultAccent: ctx.theme.foregroundColor,
                 lowSymbol: "sun.min.fill",
                 highSymbol: "sun.max.fill",
                 service: ctx.brightness,
@@ -27,7 +27,7 @@ enum StockWidgets {
             ScrubControlWidget.makeBrightness(
                 item: item,
                 context: ctx,
-                defaultAccent: .systemOrange,
+                defaultAccent: ctx.theme.foregroundColor,
                 lowSymbol: "light.min",
                 highSymbol: "light.max",
                 service: ctx.kbBrightness,
@@ -116,7 +116,7 @@ private final class ScrubControlWidget: TouchBarWidget {
         ScrubControlWidget(
             item: item,
             context: context,
-            defaultAccent: .systemTeal,
+            defaultAccent: context.theme.foregroundColor,
             tapOptionTriggersAction: item.optionString("tapAction") == "mute",
             accessibilityLabel: "Volume",
             subscribe: { id, handler in
@@ -716,6 +716,7 @@ private final class BatteryWidget: TouchBarWidget {
     private let customColor: NSColor?
     private let powerMonitor = BatteryPowerSourceMonitor()
     private var timer: Timer?
+    private var lastState: BatteryState?
 
     init(item: ItemConfig, context: WidgetContext) {
         let theme = context.theme
@@ -772,9 +773,12 @@ private final class BatteryWidget: TouchBarWidget {
 
     private func update() {
         guard let state = BatteryService.current() else {
+            lastState = nil
             view.isHidden = true
             return
         }
+        guard state != lastState else { return }
+        lastState = state
 
         if onlyOnBattery && state.isPluggedIn {
             view.isHidden = true

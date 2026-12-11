@@ -70,7 +70,6 @@ enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 final class SettingsModel: ObservableObject {
     let configStore: ConfigStore
     let stateManager: StateManager
-    let host: TouchBarHost
     let isAdHocSigned: Bool
     let isInstalledInApplications: Bool
 
@@ -94,12 +93,10 @@ final class SettingsModel: ObservableObject {
     init(
         configStore: ConfigStore,
         stateManager: StateManager,
-        host: TouchBarHost,
         initialTab: SettingsTab = .general
     ) {
         self.configStore = configStore
         self.stateManager = stateManager
-        self.host = host
         self.isAdHocSigned = SystemDiagnostics.isAdHocSigned
         self.isInstalledInApplications = LaunchAtLogin.isInstalledInApplications
         let current = configStore.currentConfig

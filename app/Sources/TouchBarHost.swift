@@ -23,8 +23,8 @@ enum IdleDimDecision: Equatable, Sendable {
 
 @MainActor
 final class TouchBarHost: NSObject, NSTouchBarDelegate {
-    static let trayId = "com.local.touchbarcanvas.tray"
-    private static let rootItemId = NSTouchBarItem.Identifier("com.local.touchbarcanvas.root")
+    static let trayId = "io.github.schweem.touchbarcanvas.tray"
+    private static let rootItemId = NSTouchBarItem.Identifier("io.github.schweem.touchbarcanvas.root")
 
     static func nextIdleDimDecision(
         timeout: TimeInterval,
@@ -57,8 +57,6 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
     private var lastTouchBarInteractionAt: Date = Date()
     private(set) var isDimmed = false
     var rootContainerAlpha: CGFloat { rootContainer.alphaValue }
-    private var userPixelShiftOverride: Bool?
-    private var lastConfigPixelShiftEnabled: Bool?
     private weak var expandedOwner: AnyObject?
     private var collapseExpandedOwner: (() -> Void)?
 
@@ -145,14 +143,20 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         let needsUndim = isDimmed || rootContainer.alphaValue < 0.999
         if isDimmed {
             isDimmed = false
-            brightnessService.setPaused(false)
-            kbBrightnessService.setPaused(false)
-            nowPlayingService.setPaused(false)
+            setBackgroundServicesPaused(false)
         }
         if needsUndim {
             setRootContainerAlpha(1.0, duration: 0.12)
+            resetIdleDimTimer()
+        } else if idleDimTimer == nil {
+            resetIdleDimTimer()
         }
-        resetIdleDimTimer()
+    }
+
+    private func setBackgroundServicesPaused(_ paused: Bool) {
+        brightnessService.setPaused(paused)
+        kbBrightnessService.setPaused(paused)
+        nowPlayingService.setPaused(paused)
     }
 
     func teardown() {
@@ -180,6 +184,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         }
         clearContentStack()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
     }
 
     @objc func reapply() {
@@ -192,11 +197,6 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         apply()
     }
 
-    func setUserPixelShiftEnabled(_ enabled: Bool) {
-        userPixelShiftOverride = enabled
-        pixelShifter.isEnabled = enabled
-    }
-
     @objc func handleSleep() {
         wakeDebounceWork?.cancel()
         wakeDebounceWork = nil
@@ -207,9 +207,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         idleDimTimer = nil
         isDimmed = false
         setRootContainerAlpha(1.0, duration: 0)
-        brightnessService.setPaused(false)
-        kbBrightnessService.setPaused(false)
-        nowPlayingService.setPaused(true)
+        setBackgroundServicesPaused(true)
         unmountAll()
     }
 
@@ -285,14 +283,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
     private func applyShiftConfig(_ cfg: AppConfig) {
         if let shift = cfg.pixelShift {
-            if let prev = lastConfigPixelShiftEnabled, prev != shift.enabled {
-                userPixelShiftOverride = nil
-            }
-            lastConfigPixelShiftEnabled = shift.enabled
-            let effectiveEnabled = userPixelShiftOverride ?? shift.enabled
-            pixelShifter.configure(enabled: effectiveEnabled, interval: shift.intervalSeconds)
-        } else {
-            lastConfigPixelShiftEnabled = nil
+            pixelShifter.configure(enabled: shift.enabled, interval: shift.intervalSeconds)
         }
         syncPixelShiftOffset()
     }
@@ -306,9 +297,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             idleDimTimer = nil
             removeActivityWakeMonitors()
             isDimmed = false
-            brightnessService.setPaused(false)
-            kbBrightnessService.setPaused(false)
-            nowPlayingService.setPaused(false)
+            setBackgroundServicesPaused(false)
             setRootContainerAlpha(1.0, duration: 0)
             pixelShifter.setPaused(true)
             if let old = bar {
@@ -320,9 +309,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         }
 
         pixelShifter.setPaused(false)
-        brightnessService.setPaused(false)
-        kbBrightnessService.setPaused(false)
-        nowPlayingService.setPaused(false)
+        setBackgroundServicesPaused(false)
 
         let theme = ResolvedTheme(config.resolvedTheme)
         contentStack.spacing = theme.itemSpacing
@@ -419,9 +406,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
             removeActivityWakeMonitors()
             setRootContainerAlpha(1.0, duration: 0)
             isDimmed = false
-            brightnessService.setPaused(false)
-            kbBrightnessService.setPaused(false)
-            nowPlayingService.setPaused(false)
+            setBackgroundServicesPaused(false)
             return
         }
 
@@ -456,9 +441,7 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
 
     func applyIdleDim(dimAlpha: Double, animated: Bool = true) {
         isDimmed = true
-        brightnessService.setPaused(true)
-        kbBrightnessService.setPaused(true)
-        nowPlayingService.setPaused(true)
+        setBackgroundServicesPaused(true)
         installActivityWakeMonitors()
         let targetAlpha = CGFloat(max(0.15, min(1.0, dimAlpha)))
         setRootContainerAlpha(targetAlpha, duration: animated ? 0.5 : 0)
@@ -529,7 +512,12 @@ final class TouchBarHost: NSObject, NSTouchBarDelegate {
         ws.addObserver(self, selector: #selector(scheduleWakeReapply), name: NSWorkspace.didWakeNotification, object: nil)
         ws.addObserver(self, selector: #selector(scheduleWakeReapply), name: NSWorkspace.screensDidWakeNotification, object: nil)
         ws.addObserver(self, selector: #selector(scheduleWakeReapply), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        ws.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         ws.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         ws.addObserver(self, selector: #selector(handleSleep), name: NSWorkspace.willSleepNotification, object: nil)
+
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(self, selector: #selector(handleSleep), name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+        dnc.addObserver(self, selector: #selector(scheduleWakeReapply), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
     }
 }

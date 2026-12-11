@@ -44,6 +44,7 @@ struct SettingsRootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
+        .frame(minWidth: 840, minHeight: 580)
     }
 }
 
@@ -132,7 +133,8 @@ private struct ConfigBannerView: View {
             Text("\(title):")
                 .fontWeight(.semibold)
             Text(message)
-                .lineLimit(2)
+                .lineLimit(5)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             Spacer()
         }

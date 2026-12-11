@@ -137,9 +137,18 @@ struct SettingsGeneralTab: View {
                 }
 
                 if !model.isControlStripVisible {
-                    Text("Control Strip is not set to appWithControlStrip or fullControlStrip. Run ./scripts/install.sh --configure-touchbar to configure it.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("Control Strip is hidden. Enable \"Show Control Strip\" in System Settings → Keyboard → Touch Bar Settings (or run ./scripts/install.sh --configure-touchbar).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Keyboard Settings…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
                 }
             }
 

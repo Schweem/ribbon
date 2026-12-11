@@ -9,15 +9,13 @@ import SwiftUI
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let configStore: ConfigStore
     private let stateManager: StateManager
-    private let host: TouchBarHost
 
     private var window: NSWindow?
     private var model: SettingsModel?
 
-    init(configStore: ConfigStore, stateManager: StateManager, host: TouchBarHost) {
+    init(configStore: ConfigStore, stateManager: StateManager) {
         self.configStore = configStore
         self.stateManager = stateManager
-        self.host = host
         super.init()
     }
 
@@ -39,30 +37,42 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let newModel = SettingsModel(
             configStore: configStore,
             stateManager: stateManager,
-            host: host,
             initialTab: tab ?? .general
         )
         newModel.startObserving()
         self.model = newModel
 
+        let defaultSize = NSSize(width: 940, height: 640)
+        let minSize = NSSize(width: 840, height: 580)
         let rootView = SettingsRootView(model: newModel)
         let hostingController = NSHostingController(rootView: rootView)
+        hostingController.sizingOptions = []
+        hostingController.preferredContentSize = defaultSize
 
         let newWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 940, height: 640),
+            contentRect: NSRect(origin: .zero, size: defaultSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        newWindow.contentMinSize = NSSize(width: 800, height: 560)
         newWindow.title = "TouchBar Canvas Settings"
         newWindow.isReleasedWhenClosed = false
         newWindow.hidesOnDeactivate = false
         newWindow.contentViewController = hostingController
+        newWindow.contentMinSize = minSize
         newWindow.delegate = self
 
         if !newWindow.setFrameUsingName("TouchBarCanvasSettings") {
+            newWindow.setContentSize(defaultSize)
             newWindow.center()
+        } else {
+            let contentSize = newWindow.contentRect(forFrameRect: newWindow.frame).size
+            if contentSize.width < minSize.width || contentSize.height < minSize.height {
+                newWindow.setContentSize(NSSize(
+                    width: max(contentSize.width, minSize.width),
+                    height: max(contentSize.height, minSize.height)
+                ))
+            }
         }
         newWindow.setFrameAutosaveName("TouchBarCanvasSettings")
 

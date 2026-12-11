@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let actions = ActionRunner()
     private lazy var stateManager = StateManager(config: configStore.currentConfig)
     private lazy var host = TouchBarHost(configStore: configStore, stateManager: stateManager, actions: actions)
-    private lazy var settingsController = SettingsWindowController(configStore: configStore, stateManager: stateManager, host: host)
+    private lazy var settingsController = SettingsWindowController(configStore: configStore, stateManager: stateManager)
     private var statusItem: NSStatusItem?
     private let statusMenu = NSMenu()
     private var signalSources: [DispatchSourceSignal] = []
@@ -17,12 +17,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var didStart = false
     private var didTeardown = false
 
+    private static let openSettingsNotification = Notification.Name("io.github.schweem.touchbarcanvas.openSettings")
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
                 .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
             if !others.isEmpty {
-                fputs("TouchBarCanvas is already running.\n", stderr)
+                DistributedNotificationCenter.default().postNotificationName(
+                    Self.openSettingsNotification,
+                    object: nil,
+                    userInfo: nil,
+                    deliverImmediately: true
+                )
+                fputs("TouchBarCanvas is already running; opening Settings.\n", stderr)
                 NSApp.terminate(nil)
                 return
             }
@@ -32,6 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         guard PrivateTB.available else {
             fputs("Private Touch Bar API (DFRFoundation) not available.\n", stderr)
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Touch Bar Not Available"
+            alert.informativeText = "TouchBar Canvas requires a MacBook Pro with a Touch Bar (DFRFoundation API is not available on this Mac)."
+            alert.addButton(withTitle: "Quit")
+            alert.runModal()
             NSApp.terminate(nil)
             return
         }
@@ -89,6 +105,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             fputs("Warning: IPC server failed to bind at \(server.socketPath)\n", stderr)
         }
         ipcServer = server
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(openSettings),
+            name: Self.openSettingsNotification,
+            object: nil
+        )
         didStart = true
         updateStatusButton()
     }
@@ -100,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func teardownAndFlush() {
         guard didStart, !didTeardown else { return }
         didTeardown = true
+        DistributedNotificationCenter.default().removeObserver(self)
         ipcServer?.stop()
         ipcServer = nil
         configStore.flushPendingSave()
@@ -270,13 +293,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func togglePixelShift() {
-        host.setUserPixelShiftEnabled(!host.pixelShifter.isEnabled)
+        var updated = configStore.currentConfig
+        var shift = updated.pixelShift ?? PixelShiftConfig(enabled: true, intervalSeconds: 90)
+        shift.enabled = !host.pixelShifter.isEnabled
+        updated.pixelShift = shift
+        configStore.save(updated)
     }
 
     @objc private func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+        SystemDiagnostics.openAccessibilitySettings()
     }
 
     @objc private func openKeyboardSettings() {

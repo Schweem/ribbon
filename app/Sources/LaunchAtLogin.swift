@@ -38,10 +38,6 @@ enum LaunchAtLogin {
         }
     }
 
-    static var isEnabled: Bool {
-        status == .enabled
-    }
-
     static var isInstalledInApplications: Bool {
         let path = Bundle.main.bundlePath
         let userApps = (("~/Applications/" as NSString).expandingTildeInPath)
@@ -112,10 +108,6 @@ enum SystemDiagnostics {
     static func isControlStripVisible(for mode: String?) -> Bool {
         guard let mode else { return false }
         return mode == "appWithControlStrip" || mode == "fullControlStrip"
-    }
-
-    static var isControlStripVisible: Bool {
-        isControlStripVisible(for: controlStripMode)
     }
 
     static func openAccessibilitySettings() {

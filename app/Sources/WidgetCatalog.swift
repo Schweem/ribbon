@@ -735,7 +735,7 @@ enum WidgetCatalog {
             displayName: "Telemetry Meter",
             symbol: "gauge.with.needle.fill",
             category: .telemetry,
-            summary: "Displays live JSON metrics from a watched file or shell command.",
+            summary: "Displays live JSON metrics from a watched file, shell command, or IPC push.",
             supportsWidth: true,
             supportsColor: true,
             supportsBackground: true,
@@ -778,7 +778,7 @@ enum WidgetCatalog {
                     label: "Command",
                     kind: .string(placeholder: "/path/to/script.sh"),
                     defaultValue: nil,
-                    help: "Executed via /bin/sh -c when Source is Shell Command."
+                    help: "Executed via /bin/zsh -c when Source is Shell Command."
                 ),
                 WidgetOptionSpec(
                     key: "intervalSeconds",
