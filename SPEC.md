@@ -21,8 +21,10 @@
 
 ```text
 touchbar-canvas/
+├── LICENSE
 ├── README.md
 ├── SPEC.md                             # This file (v1.4.0 shipped baseline)
+├── justfile                            # Optional `just` recipes wrapping scripts/
 ├── app/
 │   ├── Info.plist
 │   ├── Resources/

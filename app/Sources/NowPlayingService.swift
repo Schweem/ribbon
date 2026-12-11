@@ -33,6 +33,7 @@ final class NowPlayingService {
 
     private var pollTimer: Timer?
     private var pollInterval: TimeInterval = 0
+    private var hasEligiblePlayers = false
     private var refreshSoonWork: DispatchWorkItem?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var playerNotificationObservers: [NSObjectProtocol] = []
@@ -383,7 +384,8 @@ final class NowPlayingService {
             runningIds.contains($0.bundleId) && !deniedBundleIds.contains($0.bundleId)
         }
 
-        syncPolling(hasEligiblePlayers: !eligiblePlayers.isEmpty)
+        hasEligiblePlayers = !eligiblePlayers.isEmpty
+        syncPolling(hasEligiblePlayers: hasEligiblePlayers)
 
         guard !eligiblePlayers.isEmpty else {
             publish(nil)
@@ -404,6 +406,7 @@ final class NowPlayingService {
                     self.mediaRemoteInfo = info
                     if let info, !info.isEmpty {
                         self.publish(info)
+                        self.syncPolling(hasEligiblePlayers: false)
                     }
                 }
             }
@@ -521,6 +524,7 @@ final class NowPlayingService {
         let normalized = (info?.isEmpty == true) ? nil : info
         guard normalized != currentInfo else { return }
         currentInfo = normalized
+        syncPolling(hasEligiblePlayers: hasEligiblePlayers)
         for handler in subscribers.values {
             handler(normalized)
         }

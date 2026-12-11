@@ -14,7 +14,7 @@ Requires macOS 13+ on an Apple Silicon or Intel Touch Bar MacBook Pro (2016–20
 ./scripts/test.sh                  # run unit tests
 ```
 
-Add `--configure-touchbar` to `install.sh` if the Control Strip tray icon isn't visible.
+Add `--configure-touchbar` to `install.sh` if the Control Strip tray icon isn't visible. If you use [`just`](https://github.com/casey/just), equivalent recipes (`just build`, `just install`, `just run`, `just test`, `just clean`) are defined in [justfile](justfile).
 
 ## Config
 
