@@ -2,7 +2,7 @@
 
 Config-driven Touch Bar replacement for macOS.
 
-Requires macOS 13+ on an Apple Silicon or Intel Touch Bar MacBook Pro (2016–2019 Intel models without a physical Esc key can add an `esc` widget). Building from source requires Swift 6+ (Xcode 16+ / Command Line Tools 16+).
+(Should) work on all touch bar supported macs T1&T2.
 
 ## Build & Install
 
