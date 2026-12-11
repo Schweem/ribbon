@@ -141,7 +141,8 @@ final class IPCServer {
     private let router: IPCRouter
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
-    private let ioQueue = DispatchQueue(label: "com.local.touchbarcanvas.ipc", qos: .userInitiated)
+    private let ioQueue = DispatchQueue(label: "io.github.schweem.touchbarcanvas.ipc", qos: .userInitiated)
+    private let clientQueue = DispatchQueue(label: "io.github.schweem.touchbarcanvas.ipc.client", qos: .userInitiated, attributes: .concurrent)
 
     init(socketPath: String, router: IPCRouter) {
         self.socketPath = socketPath
@@ -200,7 +201,7 @@ final class IPCServer {
             return false
         }
 
-        let source = Self.makeAcceptSource(listenFD: fd, ioQueue: ioQueue, router: router)
+        let source = Self.makeAcceptSource(listenFD: fd, ioQueue: ioQueue, clientQueue: clientQueue, router: router)
         source.resume()
 
         listenFD = fd
@@ -211,11 +212,12 @@ final class IPCServer {
     private nonisolated static func makeAcceptSource(
         listenFD fd: Int32,
         ioQueue: DispatchQueue,
+        clientQueue: DispatchQueue,
         router: IPCRouter
     ) -> DispatchSourceRead {
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
         source.setEventHandler {
-            Self.drainAccepts(listenFD: fd, ioQueue: ioQueue, router: router)
+            Self.drainAccepts(listenFD: fd, clientQueue: clientQueue, router: router)
         }
         source.setCancelHandler {
             Darwin.close(fd)
@@ -236,7 +238,7 @@ final class IPCServer {
 
     private nonisolated static func drainAccepts(
         listenFD: Int32,
-        ioQueue: DispatchQueue,
+        clientQueue: DispatchQueue,
         router: IPCRouter
     ) {
         while true {
@@ -247,13 +249,15 @@ final class IPCServer {
                 }
                 break
             }
-            handleClient(fd: clientFD, ioQueue: ioQueue, router: router)
+            clientQueue.async {
+                handleClient(fd: clientFD, clientQueue: clientQueue, router: router)
+            }
         }
     }
 
     private nonisolated static func handleClient(
         fd clientFD: Int32,
-        ioQueue: DispatchQueue,
+        clientQueue: DispatchQueue,
         router: IPCRouter
     ) {
         var noSigPipe: Int32 = 1
@@ -324,7 +328,7 @@ final class IPCServer {
             let response = MainActor.assumeIsolated {
                 router.handle(request)
             }
-            ioQueue.async {
+            clientQueue.async {
                 Self.writeResponse(response, to: clientFD)
                 Darwin.close(clientFD)
             }

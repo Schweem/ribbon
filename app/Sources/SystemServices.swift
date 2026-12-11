@@ -475,12 +475,6 @@ final class BrightnessService: PolledLevelService {
     private var cachedDisplayID: CGDirectDisplayID?
     private var screenObserver: NSObjectProtocol?
 
-    var brightness: Float { level }
-
-    func setBrightness(_ value: Float) {
-        setLevel(value)
-    }
-
     func invalidateCachedDisplayID() {
         cachedDisplayID = nil
     }
@@ -562,6 +556,11 @@ final class KeyboardBrightnessService: PolledLevelService {
 
     private var client: NSObject?
     private var cachedKeyboardID: UInt64?
+    private var cachedGetFn: GetFn?
+    private var cachedSetFn: SetFn?
+    private var cachedAutoFn: BoolFn?
+    private var cachedSaturatedFn: BoolFn?
+    private var consecutiveReadFailures = 0
 
     private typealias GetFn = @convention(c) (AnyObject, Selector, UInt64) -> Float
     private typealias SetFn = @convention(c) (AnyObject, Selector, Float, UInt64) -> Bool
@@ -577,13 +576,8 @@ final class KeyboardBrightnessService: PolledLevelService {
     private(set) var hasBlockedAttempt = false
     var onBlockedAttemptChanged: ((Bool) -> Void)?
 
-    var brightness: Float { level }
     override var fallbackUpKey: Int32 { SystemKeyPoster.nxKbBrightnessUp }
     override var fallbackDownKey: Int32 { SystemKeyPoster.nxKbBrightnessDown }
-
-    func setBrightness(_ value: Float) {
-        setLevel(value)
-    }
 
     func clearBlockedAttempt() {
         guard hasBlockedAttempt else { return }
@@ -613,6 +607,10 @@ final class KeyboardBrightnessService: PolledLevelService {
         if reset {
             client = nil
             cachedKeyboardID = nil
+            cachedGetFn = nil
+            cachedSetFn = nil
+            cachedAutoFn = nil
+            cachedSaturatedFn = nil
         }
         if let client {
             return client
@@ -623,6 +621,19 @@ final class KeyboardBrightnessService: PolledLevelService {
         }
         let instance = cls.init()
         client = instance
+        let objClass: AnyClass = type(of: instance)
+        if let m = class_getInstanceMethod(objClass, Self.getSel) {
+            cachedGetFn = unsafeBitCast(method_getImplementation(m), to: GetFn.self)
+        }
+        if let m = class_getInstanceMethod(objClass, Self.setSel) {
+            cachedSetFn = unsafeBitCast(method_getImplementation(m), to: SetFn.self)
+        }
+        if let m = class_getInstanceMethod(objClass, Self.autoSel) {
+            cachedAutoFn = unsafeBitCast(method_getImplementation(m), to: BoolFn.self)
+        }
+        if let m = class_getInstanceMethod(objClass, Self.saturatedSel) {
+            cachedSaturatedFn = unsafeBitCast(method_getImplementation(m), to: BoolFn.self)
+        }
         return instance
     }
 
@@ -640,19 +651,12 @@ final class KeyboardBrightnessService: PolledLevelService {
         return 1
     }
 
-    private func readBool(_ sel: Selector, client: NSObject, id: UInt64) -> Bool {
-        guard let method = class_getInstanceMethod(type(of: client), sel) else {
-            return false
-        }
-        let fn = unsafeBitCast(method_getImplementation(method), to: BoolFn.self)
-        return fn(client, sel, id)
-    }
-
     private func checkAmbientBlocked() -> Bool {
         guard let client = ensureClient() else { return false }
         let id = targetKeyboardID(for: client)
-        let blocked = readBool(Self.autoSel, client: client, id: id)
-            && readBool(Self.saturatedSel, client: client, id: id)
+        let autoEnabled = cachedAutoFn?(client, Self.autoSel, id) ?? false
+        let saturated = autoEnabled ? (cachedSaturatedFn?(client, Self.saturatedSel, id) ?? false) : false
+        let blocked = autoEnabled && saturated
         isBlockedByAmbientLight = blocked
         if !blocked, hasBlockedAttempt {
             hasBlockedAttempt = false
@@ -662,35 +666,51 @@ final class KeyboardBrightnessService: PolledLevelService {
     }
 
     override func readHardwareLevel() -> Float? {
+        // Back off XPC retries when hardware repeatedly fails (e.g. external keyboard).
+        if consecutiveReadFailures >= 3 {
+            consecutiveReadFailures += 1
+            if consecutiveReadFailures % 10 != 0 {
+                return nil
+            }
+        }
         _ = checkAmbientBlocked()
         if let val = readOnce(resetClient: false), val >= 0 {
+            consecutiveReadFailures = 0
             return val
         }
-        return readOnce(resetClient: true)
+        if let val = readOnce(resetClient: true), val >= 0 {
+            consecutiveReadFailures = 0
+            return val
+        }
+        consecutiveReadFailures += 1
+        return nil
     }
 
     override func writeHardwareLevel(_ value: Float) -> Bool {
         if writeOnce(value, resetClient: false) {
+            consecutiveReadFailures = 0
             return true
         }
-        return writeOnce(value, resetClient: true)
+        if writeOnce(value, resetClient: true) {
+            consecutiveReadFailures = 0
+            return true
+        }
+        return false
     }
 
     private func readOnce(resetClient: Bool) -> Float? {
         guard let client = ensureClient(reset: resetClient),
-              let method = class_getInstanceMethod(type(of: client), Self.getSel) else {
+              let fn = cachedGetFn else {
             return nil
         }
-        let fn = unsafeBitCast(method_getImplementation(method), to: GetFn.self)
         return fn(client, Self.getSel, targetKeyboardID(for: client))
     }
 
     private func writeOnce(_ value: Float, resetClient: Bool) -> Bool {
         guard let client = ensureClient(reset: resetClient),
-              let method = class_getInstanceMethod(type(of: client), Self.setSel) else {
+              let fn = cachedSetFn else {
             return false
         }
-        let fn = unsafeBitCast(method_getImplementation(method), to: SetFn.self)
         return fn(client, Self.setSel, value, targetKeyboardID(for: client))
     }
 }
@@ -739,8 +759,18 @@ final class BatteryPowerSourceMonitor {
         }
     }
 
-    private var runLoopSource: CFRunLoopSource?
-    private var retainedBox: Unmanaged<CallbackBox>?
+    nonisolated(unsafe) private var runLoopSource: CFRunLoopSource?
+    nonisolated(unsafe) private var retainedBox: Unmanaged<CallbackBox>?
+
+    deinit {
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            CFRunLoopSourceInvalidate(source)
+        }
+        if let unmanaged = retainedBox {
+            unmanaged.release()
+        }
+    }
 
     func start(onChange: @escaping @MainActor () -> Void) -> Bool {
         stop()

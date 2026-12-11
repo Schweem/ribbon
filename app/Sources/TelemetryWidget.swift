@@ -355,7 +355,7 @@ final class TelemetryWidget: TouchBarWidget {
             return true
         }
 
-        if let lastRawBytes, lastRawBytes == entry.rawBytes, let payload = lastPayload {
+        if let payload = lastPayload, payload == entry.payload {
             lastPayloadReceivedAt = entry.receivedAt
             let stale = isStale(payload, now: now)
             if stale != lastRenderedStale {
@@ -365,7 +365,7 @@ final class TelemetryWidget: TouchBarWidget {
             return false
         }
 
-        lastRawBytes = entry.rawBytes
+        lastRawBytes = nil
         lastPayload = entry.payload
         lastPayloadReceivedAt = entry.receivedAt
         renderPayload(entry.payload, now: now)
@@ -386,6 +386,15 @@ final class TelemetryWidget: TouchBarWidget {
 
     private func startStalenessTimer() {
         stalenessTimer?.invalidate()
+        stalenessTimer = nil
+        let needsFileWatchRetry: Bool
+        if case .file = mode {
+            needsFileWatchRetry = true
+        } else {
+            needsFileWatchRetry = false
+        }
+        let hasStaleness = (staleAfterOption ?? 0) > 0 || (lastPayload?.staleAfterSeconds ?? 0) > 0
+        guard hasStaleness || needsFileWatchRetry else { return }
         let t = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshStaleness()

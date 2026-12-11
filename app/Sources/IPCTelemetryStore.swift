@@ -8,6 +8,12 @@ final class IPCTelemetryStore {
         let payload: TelemetryPayload
         let rawBytes: Data
         let receivedAt: TimeInterval
+
+        init(payload: TelemetryPayload, rawBytes: Data = Data(), receivedAt: TimeInterval) {
+            self.payload = payload
+            self.rawBytes = rawBytes
+            self.receivedAt = receivedAt
+        }
     }
 
     private var entries: [String: Entry] = [:]
@@ -22,10 +28,7 @@ final class IPCTelemetryStore {
     }
 
     func push(key: String, payload: TelemetryPayload, now: TimeInterval = Date().timeIntervalSince1970) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let rawBytes = (try? encoder.encode(payload)) ?? Data()
-        let entry = Entry(payload: payload, rawBytes: rawBytes, receivedAt: now)
+        let entry = Entry(payload: payload, receivedAt: now)
         entries[key] = entry
         notifySubscribers(for: key, entry: entry)
     }

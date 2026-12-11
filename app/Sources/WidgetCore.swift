@@ -289,6 +289,7 @@ final class PillLabel: NSView {
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private let iconSize: CGFloat
+    private var currentSymbol: String?
 
     init(
         title: String = "",
@@ -366,9 +367,12 @@ final class PillLabel: NSView {
     }
 
     func setSymbol(_ symbol: String?) {
-        if let symbol, !symbol.isEmpty {
+        let normalized = (symbol?.isEmpty == false) ? symbol : nil
+        guard normalized != currentSymbol else { return }
+        currentSymbol = normalized
+        if let normalized {
             let config = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
-            iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+            iconView.image = NSImage(systemSymbolName: normalized, accessibilityDescription: nil)?.withSymbolConfiguration(config)
             iconView.isHidden = iconView.image == nil
             if iconView.image != nil && iconView.superview == nil {
                 stack.insertArrangedSubview(iconView, at: 0)
@@ -425,6 +429,7 @@ final class ScrubPillView: NSView {
     private let stack = NSStackView()
     private let iconView = NSImageView()
     private let valueLabel = NSTextField(labelWithString: "")
+    private var currentSymbol: String?
 
     init(
         width: CGFloat = 56,
@@ -483,9 +488,12 @@ final class ScrubPillView: NSView {
     }
 
     func setSymbol(_ symbol: String, tint: NSColor) {
-        let config = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(config)
+        if currentSymbol != symbol {
+            currentSymbol = symbol
+            let config = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
+            iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(config)
+        }
         iconView.contentTintColor = tint
     }
 
@@ -562,6 +570,7 @@ final class ExpandableScrubView: NSView {
     private let scrubBar: ScrubBarView
     private let percentLabel = NSTextField(labelWithString: "50%")
     private let iconSize: CGFloat
+    private var currentSymbol: String?
 
     init(
         collapsedWidth: CGFloat = 50,
@@ -635,9 +644,12 @@ final class ExpandableScrubView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func setSymbol(_ symbol: String, tint: NSColor) {
-        let config = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
-        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(config)
+        if currentSymbol != symbol {
+            currentSymbol = symbol
+            let config = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
+            iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(config)
+        }
         iconView.contentTintColor = tint
     }
 

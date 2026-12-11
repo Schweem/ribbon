@@ -25,7 +25,7 @@ final class ScreenshotOverlayMonitor {
         isAccessibilityTrusted: Bool
     ) -> PollSchedule {
         if isOverlayVisible {
-            return PollSchedule(interval: 0.04, tolerance: 0.01)
+            return PollSchedule(interval: 0.15, tolerance: 0.03)
         }
         if inProbe {
             return PollSchedule(interval: 0.08, tolerance: 0.02)
@@ -45,11 +45,13 @@ final class ScreenshotOverlayMonitor {
     private var screenshotWatchTimer: Timer?
     private var screenshotWatchInterval: TimeInterval = 0
     private var screenshotProbeUntil: Date = .distantPast
+    private var lastRunningScreenshotPIDs: Set<pid_t> = []
     private var isStarted = false
 
     func start() {
         guard !isStarted else { return }
         isStarted = true
+        lastRunningScreenshotPIDs = Self.runningScreenshotPIDs()
         installWorkspaceObservers()
         syncOverlay(notify: false)
     }
@@ -60,6 +62,7 @@ final class ScreenshotOverlayMonitor {
         screenshotWatchTimer = nil
         screenshotWatchInterval = 0
         screenshotProbeUntil = .distantPast
+        lastRunningScreenshotPIDs.removeAll()
 
         runningAppsObservation?.invalidate()
         runningAppsObservation = nil
@@ -83,9 +86,11 @@ final class ScreenshotOverlayMonitor {
 
     func handleAppActivated(bundleId: String?) {
         guard isStarted else { return }
-        if let bundleId, Self.bundleIds.contains(bundleId) {
+        let isScreenshotApp = bundleId.map { Self.bundleIds.contains($0) } ?? false
+        if isScreenshotApp {
             triggerProbe(duration: 1.5)
         }
+        guard isScreenshotApp || isOverlayVisible || !Self.runningScreenshotPIDs().isEmpty else { return }
         syncOverlay(notify: false)
     }
 
@@ -125,7 +130,11 @@ final class ScreenshotOverlayMonitor {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, self.isStarted else { return }
-                    if !Self.runningScreenshotPIDs().isEmpty {
+                    let currentPIDs = Self.runningScreenshotPIDs()
+                    let changed = currentPIDs != self.lastRunningScreenshotPIDs
+                    self.lastRunningScreenshotPIDs = currentPIDs
+                    guard changed || self.isOverlayVisible else { return }
+                    if !currentPIDs.isEmpty {
                         self.triggerProbe(duration: 1.5)
                     }
                     self.syncOverlay(notify: true)
@@ -145,6 +154,7 @@ final class ScreenshotOverlayMonitor {
     private func syncOverlay(notify: Bool) {
         guard isStarted else { return }
         let runningPIDs = Self.runningScreenshotPIDs()
+        lastRunningScreenshotPIDs = runningPIDs
         let overlayVisible = Self.hasVisibleScreenshotOverlay(runningPIDs: runningPIDs)
 
         if isOverlayVisible != overlayVisible {

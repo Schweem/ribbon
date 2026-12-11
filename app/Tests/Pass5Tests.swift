@@ -30,8 +30,8 @@ enum Pass5Tests {
         TestRunner.check(
             ScreenshotOverlayMonitor.desiredPollSchedule(
                 isOverlayVisible: true, inProbe: false, hasRunningProcess: true, isAccessibilityTrusted: true
-            ) == ScreenshotOverlayMonitor.PollSchedule(interval: 0.04, tolerance: 0.01),
-            "visible overlay uses 0.04s / 0.01s"
+            ) == ScreenshotOverlayMonitor.PollSchedule(interval: 0.15, tolerance: 0.03),
+            "visible overlay uses 0.15s / 0.03s"
         )
         TestRunner.check(
             ScreenshotOverlayMonitor.desiredPollSchedule(

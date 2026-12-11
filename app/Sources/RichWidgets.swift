@@ -14,6 +14,7 @@ final class CompactPillView: NSView {
 
     private let iconSize: CGFloat
     private let cornerRadius: CGFloat
+    private var currentSymbol: String?
     private var showProgress: Bool = false
     private var progressValue: CGFloat = 0
 
@@ -125,9 +126,12 @@ final class CompactPillView: NSView {
     }
 
     func setSymbol(_ symbol: String?) {
-        if let symbol, !symbol.isEmpty {
+        let normalized = (symbol?.isEmpty == false) ? symbol : nil
+        guard normalized != currentSymbol else { return }
+        currentSymbol = normalized
+        if let normalized {
             let config = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
-            iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            iconView.image = NSImage(systemSymbolName: normalized, accessibilityDescription: nil)?
                 .withSymbolConfiguration(config)
             iconView.isHidden = iconView.image == nil
         } else {
@@ -898,12 +902,12 @@ final class AppDockWidget: TouchBarWidget {
     }
 
     private func iconForEntry(_ entry: AppDockEntry, runningApp: NSRunningApplication?) -> NSImage? {
+        if let cached = iconCache[entry.bundleId] {
+            return cached
+        }
         if let liveIcon = runningApp?.icon {
             iconCache[entry.bundleId] = liveIcon
             return liveIcon
-        }
-        if let cached = iconCache[entry.bundleId] {
-            return cached
         }
         if let url = pinnedAppURLs[entry.bundleId]
             ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: entry.bundleId) {

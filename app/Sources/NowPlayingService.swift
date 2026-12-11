@@ -32,8 +32,10 @@ final class NowPlayingService {
     private var subscribers: [UUID: (NowPlayingInfo?) -> Void] = [:]
 
     private var pollTimer: Timer?
+    private var pollInterval: TimeInterval = 0
     private var refreshSoonWork: DispatchWorkItem?
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var playerNotificationObservers: [NSObjectProtocol] = []
     private var mediaRemoteObservers: [NSObjectProtocol] = []
     private var mediaRemoteRegistered = false
     private var mediaRemoteInfo: NowPlayingInfo?
@@ -56,34 +58,41 @@ final class NowPlayingService {
         RTLD_LAZY
     )
 
-    private static func mediaRemoteRegister() -> Bool {
+    private static let mediaRemoteRegisterFn: MRRegisterFn? = {
         guard let handle = mediaRemoteHandle,
-              let sym = dlsym(handle, "MRMediaRemoteRegisterForNowPlayingNotifications") else {
-            return false
-        }
-        let fn = unsafeBitCast(sym, to: MRRegisterFn.self)
+              let sym = dlsym(handle, "MRMediaRemoteRegisterForNowPlayingNotifications") else { return nil }
+        return unsafeBitCast(sym, to: MRRegisterFn.self)
+    }()
+
+    private static let mediaRemoteUnregisterFn: MRUnregisterFn? = {
+        guard let handle = mediaRemoteHandle,
+              let sym = dlsym(handle, "MRMediaRemoteUnregisterForNowPlayingNotifications") else { return nil }
+        return unsafeBitCast(sym, to: MRUnregisterFn.self)
+    }()
+
+    private static let mediaRemoteGetInfoFn: MRGetInfoFn? = {
+        guard let handle = mediaRemoteHandle,
+              let sym = dlsym(handle, "MRMediaRemoteGetNowPlayingInfo") else { return nil }
+        return unsafeBitCast(sym, to: MRGetInfoFn.self)
+    }()
+
+    private static func mediaRemoteRegister() -> Bool {
+        guard let fn = mediaRemoteRegisterFn else { return false }
         fn(DispatchQueue.main)
         return true
     }
 
     private static func mediaRemoteUnregister() {
-        guard let handle = mediaRemoteHandle,
-              let sym = dlsym(handle, "MRMediaRemoteUnregisterForNowPlayingNotifications") else {
-            return
-        }
-        let fn = unsafeBitCast(sym, to: MRUnregisterFn.self)
-        fn()
+        mediaRemoteUnregisterFn?()
     }
 
     private static func fetchMediaRemoteInfo(
         completion: @escaping @Sendable (NowPlayingInfo?) -> Void
     ) {
-        guard let handle = mediaRemoteHandle,
-              let sym = dlsym(handle, "MRMediaRemoteGetNowPlayingInfo") else {
+        guard let fn = mediaRemoteGetInfoFn else {
             completion(nil)
             return
         }
-        let fn = unsafeBitCast(sym, to: MRGetInfoFn.self)
         invokeMediaRemoteGetInfo(fn, completion: completion)
     }
 
@@ -183,7 +192,6 @@ final class NowPlayingService {
         if wasEmpty {
             startObserving()
             if !isPaused {
-                startPolling()
                 refreshNow()
             }
         }
@@ -203,7 +211,6 @@ final class NowPlayingService {
             stopPolling()
             cancelInFlightQuery()
         } else if !subscribers.isEmpty {
-            startPolling()
             refreshNow()
         }
     }
@@ -266,6 +273,23 @@ final class NowPlayingService {
             }
         }
 
+        if playerNotificationObservers.isEmpty {
+            let dnc = DistributedNotificationCenter.default()
+            let names: [Notification.Name] = [
+                Notification.Name("com.spotify.client.PlaybackStateChanged"),
+                Notification.Name("com.apple.Music.playerInfo"),
+                Notification.Name("com.apple.TV.playerInfo"),
+            ]
+            for name in names {
+                let obs = dnc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.refreshSoon(delay: 0.15)
+                    }
+                }
+                playerNotificationObservers.append(obs)
+            }
+        }
+
         if !mediaRemoteRegistered && Self.mediaRemoteRegister() {
             mediaRemoteRegistered = true
             let center = NotificationCenter.default
@@ -292,6 +316,13 @@ final class NowPlayingService {
             }
             workspaceObservers.removeAll()
         }
+        if !playerNotificationObservers.isEmpty {
+            let dnc = DistributedNotificationCenter.default()
+            for obs in playerNotificationObservers {
+                dnc.removeObserver(obs)
+            }
+            playerNotificationObservers.removeAll()
+        }
         if !mediaRemoteObservers.isEmpty {
             for obs in mediaRemoteObservers {
                 NotificationCenter.default.removeObserver(obs)
@@ -305,20 +336,35 @@ final class NowPlayingService {
         mediaRemoteInfo = nil
     }
 
-    private func startPolling() {
-        guard pollTimer == nil else { return }
-        let t = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
+    private func syncPolling(hasEligiblePlayers: Bool) {
+        guard !subscribers.isEmpty, !isPaused else {
+            stopPolling()
+            return
+        }
+        // When MediaRemote delivers live notifications or no supported player is open, avoid polling.
+        if (mediaRemoteInfo != nil && !(mediaRemoteInfo?.isEmpty ?? true)) || !hasEligiblePlayers {
+            stopPolling()
+            return
+        }
+        let desiredInterval: TimeInterval = (currentInfo?.isPlaying == true) ? 6.0 : 20.0
+        if pollTimer != nil, abs(pollInterval - desiredInterval) < 0.1 {
+            return
+        }
+        stopPolling()
+        pollInterval = desiredInterval
+        let t = Timer.scheduledTimer(withTimeInterval: desiredInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshNow()
             }
         }
-        t.tolerance = 1.0
+        t.tolerance = min(3.0, desiredInterval * 0.2)
         pollTimer = t
     }
 
     private func stopPolling() {
         pollTimer?.invalidate()
         pollTimer = nil
+        pollInterval = 0
     }
 
     private func refreshNow() {
@@ -328,6 +374,7 @@ final class NowPlayingService {
         // If MediaRemote already delivered live metadata (macOS 15.0-15.3), skip subprocess spawning.
         if let mr = mediaRemoteInfo, !mr.isEmpty {
             publish(mr)
+            syncPolling(hasEligiblePlayers: false)
             return
         }
 
@@ -335,6 +382,8 @@ final class NowPlayingService {
         let eligiblePlayers = Self.supportedPlayers.filter {
             runningIds.contains($0.bundleId) && !deniedBundleIds.contains($0.bundleId)
         }
+
+        syncPolling(hasEligiblePlayers: !eligiblePlayers.isEmpty)
 
         guard !eligiblePlayers.isEmpty else {
             publish(nil)
@@ -480,40 +529,18 @@ final class NowPlayingService {
     // MARK: - Subprocess Helpers (nonisolated for Swift 6 concurrency safety)
 
     private nonisolated static func appleScript(for player: SupportedPlayer) -> String {
-        switch player.bundleId {
-        case "com.spotify.client":
-            return """
-            tell application id "com.spotify.client"
-                set s to player state as string
-                if s is "playing" or s is "paused" then
-                    set t to name of current track
-                    set a to artist of current track
-                    return s & (ASCII character 31) & t & (ASCII character 31) & a
-                end if
-            end tell
-            """
-        case "com.apple.Music":
-            return """
-            tell application id "com.apple.Music"
-                set s to player state as string
-                if s is "playing" or s is "paused" then
-                    set t to name of current track
-                    set a to artist of current track
-                    return s & (ASCII character 31) & t & (ASCII character 31) & a
-                end if
-            end tell
-            """
-        default:
-            return """
-            tell application id "\(player.bundleId)"
-                set s to player state as string
-                if s is "playing" or s is "paused" then
-                    set t to name of current track
-                    return s & (ASCII character 31) & t & (ASCII character 31) & ""
-                end if
-            end tell
-            """
-        }
+        let includeArtist = player.bundleId == "com.spotify.client" || player.bundleId == "com.apple.Music"
+        let artistExpr = includeArtist ? "artist of current track" : "\"\""
+        return """
+        tell application id "\(player.bundleId)"
+            set s to player state as string
+            if s is "playing" or s is "paused" then
+                set t to name of current track
+                set a to \(artistExpr)
+                return s & (ASCII character 31) & t & (ASCII character 31) & a
+            end if
+        end tell
+        """
     }
 
     private nonisolated static func makeTimeoutWork(for proc: Process) -> DispatchWorkItem {
