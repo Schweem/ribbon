@@ -30,12 +30,18 @@ ribbon push claude --symbol sparkles --label 5h --value 82% --progress 0.82
 ribbon clear claude
 ```
 
-Telemetry scripts (`git-status.sh`, `system-stats.sh`, `claude-code-hook.sh`, `disk-free.sh`) and integration snippets live in [examples/](examples).
+Telemetry scripts (`git-status.sh`, `system-stats.sh`, `claude-code-hook.sh`, `disk-free.sh`) live in [examples/](examples). See [docs/ipc-and-cli.md](docs/ipc-and-cli.md) for full CLI flags, Unix socket protocol, and tmux/Neovim/Raycast/AI agent recipes.
+
+## Documentation
+
+- [Configuration Reference](docs/configuration.md) — JSON schema, hot-reload, built-in widgets, actions, and telemetry payload format
+- [IPC, `ribbon` CLI & Integrations](docs/ipc-and-cli.md) — CLI commands, NDJSON socket protocol, push telemetry, and integration recipes
+- [Architecture](docs/architecture.md) — Engine internals, Route B host, 5-layer state stack, system services, and codebase map
+- [Changelog](CHANGELOG.md) — Release milestones
 
 ## Notes
 
 - Accessibility permission is only needed for synthetic keys (`esc`, `keystroke`) and modifier peeks. To keep Accessibility grants across local rebuilds, create a self-signed Code Signing cert named `Ribbon Dev` in Keychain Access (`build.sh` picks it up automatically, or set `RIBBON_SIGN_IDENTITY`).
-- Full architecture, schema, and widget options: [SPEC.md](SPEC.md).
 
 ## Uninstall
 
