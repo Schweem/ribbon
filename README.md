@@ -37,7 +37,6 @@ Telemetry scripts (`git-status.sh`, `system-stats.sh`, `claude-code-hook.sh`, `d
 - [Configuration Reference](docs/configuration.md) — JSON schema, hot-reload, built-in widgets, actions, and telemetry payload format
 - [IPC, `ribbon` CLI & Integrations](docs/ipc-and-cli.md) — CLI commands, NDJSON socket protocol, push telemetry, and integration recipes
 - [Architecture](docs/architecture.md) — Engine internals, Route B host, 5-layer state stack, system services, and codebase map
-- [Changelog](CHANGELOG.md) — Release milestones
 
 ## Notes
 
