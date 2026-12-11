@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>com.local.touchbarcanvas</string>
+  <key>CFBundleIdentifier</key><string>io.github.schweem.touchbarcanvas</string>
   <key>CFBundleName</key><string>TouchBar Canvas</string>
   <key>CFBundleExecutable</key><string>TouchBarCanvas</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -12,5 +12,6 @@
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>TouchBar Canvas uses Automation to read currently playing track metadata from Music, Spotify, and TV when the Now Playing widget is enabled.</string>
 </dict>
 </plist>
