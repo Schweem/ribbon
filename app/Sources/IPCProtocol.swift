@@ -1,4 +1,4 @@
-// Shared NDJSON IPC protocol and telemetry payload types for TouchBarCanvas and the `tbc` CLI.
+// Shared NDJSON IPC protocol and telemetry payload types for Ribbon and the `ribbon` CLI.
 // Intentionally imports only Foundation/Darwin so `cli/main.swift` builds with zero AppKit dependency.
 
 import Darwin
@@ -11,11 +11,11 @@ enum IPCConstants {
     static func defaultSocketPath(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String {
-        if let raw = environment["TBC_SOCKET"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let raw = environment["RIBBON_SOCKET"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            !raw.isEmpty {
             return (raw as NSString).expandingTildeInPath
         }
-        return "/tmp/touchbar-canvas-\(getuid()).sock"
+        return "/tmp/ribbon-\(getuid()).sock"
     }
 }
 

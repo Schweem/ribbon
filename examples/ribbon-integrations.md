@@ -1,6 +1,6 @@
-# TouchBar Canvas `tbc` Integration Recipes
+# Ribbon CLI Integration Recipes
 
-Once `tbc` is linked onto your `PATH` (e.g. `./scripts/install.sh --install-cli`), you can drive Touch Bar states and push live IPC telemetry from terminal tools, editors, launchers, and AI coding agents with zero polling.
+Once `ribbon` is linked onto your `PATH` (e.g. `./scripts/install.sh --install-cli`), you can drive Touch Bar states and push live IPC telemetry from terminal tools, editors, launchers, and AI coding agents with zero polling.
 
 ---
 
@@ -27,16 +27,16 @@ Push the active tmux session & window name into a `"source": "ipc", "key": "tmux
 
 ```tmux
 # ~/.tmux.conf
-set-hook -g window-linked       'run-shell -b "tbc push tmux --symbol terminal --label #S --value #W >/dev/null 2>&1 || true"'
-set-hook -g session-window-changed 'run-shell -b "tbc push tmux --symbol terminal --label #S --value #W >/dev/null 2>&1 || true"'
-set-hook -g client-detached     'run-shell -b "tbc clear tmux >/dev/null 2>&1 || true"'
+set-hook -g window-linked       'run-shell -b "ribbon push tmux --symbol terminal --label #S --value #W >/dev/null 2>&1 || true"'
+set-hook -g session-window-changed 'run-shell -b "ribbon push tmux --symbol terminal --label #S --value #W >/dev/null 2>&1 || true"'
+set-hook -g client-detached     'run-shell -b "ribbon clear tmux >/dev/null 2>&1 || true"'
 ```
 
 Or switch directly to a custom `tmux` Touch Bar state on focus:
 
 ```tmux
-set-hook -g client-attached 'run-shell -b "tbc state tmux >/dev/null 2>&1 || true"'
-set-hook -g client-detached 'run-shell -b "tbc state auto >/dev/null 2>&1 || true"'
+set-hook -g client-attached 'run-shell -b "ribbon state tmux >/dev/null 2>&1 || true"'
+set-hook -g client-detached 'run-shell -b "ribbon state auto >/dev/null 2>&1 || true"'
 ```
 
 ---
@@ -46,18 +46,18 @@ set-hook -g client-detached 'run-shell -b "tbc state auto >/dev/null 2>&1 || tru
 Drop into your Neovim config (`init.lua`) to push current filename and error/warning counts to a `"key": "nvim"` telemetry tile:
 
 ```lua
-local function push_tbc_nvim()
+local function push_ribbon_nvim()
   local errors = #vim.diagnostic.get(0, { severity = vim.diagnostic.severity.ERROR })
   local warns = #vim.diagnostic.get(0, { severity = vim.diagnostic.severity.WARN })
   local name = vim.fn.expand("%:t")
   if name == "" then name = "[No Name]" end
   local color = errors > 0 and "red" or (warns > 0 and "orange" or "green")
   local value = string.format("E:%d W:%d", errors, warns)
-  vim.fn.jobstart({ "tbc", "push", "nvim", "--symbol", "chevron.left.forwardslash.chevron.right", "--label", name, "--value", value, "--color", color })
+  vim.fn.jobstart({ "ribbon", "push", "nvim", "--symbol", "chevron.left.forwardslash.chevron.right", "--label", name, "--value", value, "--color", color })
 end
 
 vim.api.nvim_create_autocmd({ "BufEnter", "DiagnosticChanged", "FocusGained" }, {
-  callback = push_tbc_nvim,
+  callback = push_ribbon_nvim,
 })
 ```
 
@@ -68,7 +68,7 @@ vim.api.nvim_create_autocmd({ "BufEnter", "DiagnosticChanged", "FocusGained" }, 
 Push a live progress gauge and status label directly from a hook or cron script:
 
 ```bash
-tbc push claude \
+ribbon push claude \
   --symbol sparkles \
   --label 5h \
   --value 82% \
@@ -79,7 +79,7 @@ tbc push claude \
 Or push multi-segment JSON via `--stdin`:
 
 ```bash
-cat <<'EOF' | tbc push claude --stdin
+cat <<'EOF' | ribbon push claude --stdin
 {
   "symbol": "sparkles",
   "segments": [
@@ -93,7 +93,7 @@ EOF
 Clear the tile when done:
 
 ```bash
-tbc clear claude
+ribbon clear claude
 ```
 
 ---
@@ -112,7 +112,7 @@ Save as `toggle-native-touchbar.sh` in your Raycast Script Commands folder:
 
 # Optional parameters:
 # @raycast.icon ⌨️
-# @raycast.packageName TouchBar Canvas
+# @raycast.packageName Ribbon
 
-tbc toggle-native
+ribbon toggle-native
 ```

@@ -1,6 +1,6 @@
-# TouchBar Canvas — Architecture & Baseline Spec (v1.4.0 Shipped)
+# Ribbon — Architecture & Baseline Spec (v1.4.0 Shipped)
 
-> **Status:** v1.4.0 Foundation + Passes 1–7 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, native SwiftUI Settings, Launch at Login & Visual Layout Editor, Pass 5 power/optimization/hygiene, compositor corner respect, modular `app/Tests/` suite, Pass 6 local Unix domain socket IPC server + `tbc` CLI, and Pass 7 rich daily-driver widgets, event-driven services, `controls` Quick Tools overhaul & zero-dependency telemetry scripts).
+> **Status:** v1.4.0 Foundation + Passes 1–7 Complete (Core engine, daily-driver reliability, unified icon system, scriptable telemetry, shared services/widgets refactor, screenshot overlay yield, Swift 6 strict concurrency enforcement, `ScreenshotOverlayMonitor` extraction, native SwiftUI Settings, Launch at Login & Visual Layout Editor, Pass 5 power/optimization/hygiene, compositor corner respect, modular `app/Tests/` suite, Pass 6 local Unix domain socket IPC server + `ribbon` CLI, and Pass 7 rich daily-driver widgets, event-driven services, `controls` Quick Tools overhaul & zero-dependency telemetry scripts).
 
 > **Goal:** An extensible, config-driven Touch Bar engine on macOS with stock-parity controls, live hot-reload, OLED protection (pixel shift + idle dim), and dynamic context switching—designed so custom modules, external telemetry, and future GUI/IPC layers sit cleanly on top of the same core.
 
@@ -20,7 +20,7 @@
 ## 2. Current Directory Structure
 
 ```text
-touchbar-canvas/
+ribbon/
 ├── LICENSE
 ├── README.md
 ├── SPEC.md                             # This file (v1.4.0 shipped baseline)
@@ -72,7 +72,7 @@ touchbar-canvas/
 │       ├── Pass7Tests.swift            # AudioDeviceService, PomodoroEngine, NowPlayingService, AppDockModel, catalog & script tests
 │       └── TestMain.swift              # @main entry point running all suites
 ├── cli/
-│   └── main.swift                      # Zero-dependency companion `tbc` CLI (built with IPCProtocol.swift only)
+│   └── main.swift                      # Zero-dependency companion `ribbon` CLI (built with IPCProtocol.swift only)
 ├── config/
 │   └── default-config.json             # Canonical default config (bundled into app Resources on build)
 ├── examples/
@@ -80,8 +80,8 @@ touchbar-canvas/
 │   ├── disk-free.sh                    # Command-mode telemetry example
 │   ├── git-status.sh                   # Zero-dependency Git branch & dirty/ahead-behind telemetry script
 │   ├── system-stats.sh                 # Zero-dependency macOS CPU & RAM multi-segment telemetry script
-│   ├── claude-code-hook.sh             # Live `tbc push` hook helper for Claude Code / CLI coding agents
-│   └── tbc-integrations.md             # Copy-pasteable tmux, Neovim, AI agent, and Raycast `tbc` recipes
+│   ├── claude-code-hook.sh             # Live `ribbon push` hook helper for Claude Code / CLI coding agents
+│   └── ribbon-integrations.md          # Copy-pasteable tmux, Neovim, AI agent, and Raycast `ribbon` recipes
 └── scripts/
     ├── build.sh                        # Single swiftc build + codesign + bundle assembly
     ├── run.sh                          # Build, stop running instance, launch
@@ -95,9 +95,9 @@ touchbar-canvas/
 ## 3. Configuration Schema & Hot Reload
 
 ### 3.1 File Location
-* Default: `~/.config/touchbar-canvas/config.json`
-* Override: `TBC_CONFIG` environment variable (useful for testing/dev).
-* On first launch, if the file does not exist, `ConfigStore` creates `~/.config/touchbar-canvas/` and copies the bundled `default-config.json` verbatim (falling back to encoding `AppConfig.default`).
+* Default: `~/.config/ribbon/config.json`
+* Override: `RIBBON_CONFIG` environment variable (useful for testing/dev).
+* On first launch, if the file does not exist, `ConfigStore` creates `~/.config/ribbon/` and copies the bundled `default-config.json` verbatim (falling back to encoding `AppConfig.default`).
 
 ### 3.2 JSON Schema (v1)
 
@@ -143,7 +143,7 @@ struct ItemConfig: Codable, Equatable, Sendable {
 ### 4.1 Route B Single-Container Host (`TouchBarHost`)
 Rather than tearing down and re-presenting `NSTouchBar` on every state change (which causes visible flashing), `TouchBarHost` presents a single `NSTouchBar` containing one `RootContainerView` → horizontal `NSStackView` (`contentStack`).
 * Custom ↔ custom state switches swap `contentStack`'s arranged subviews in place with zero flash.
-* Switching to a `native: true` state dismisses the system-modal `NSTouchBar`, pauses `PixelShifter`, clears idle-dim wake monitors, and keeps the Control Strip tray icon visible so one tap returns to TouchBar Canvas.
+* Switching to a `native: true` state dismisses the system-modal `NSTouchBar`, pauses `PixelShifter`, clears idle-dim wake monitors, and keeps the Control Strip tray icon visible so one tap returns to Ribbon.
 * `RootContainerView.hitTest(_:)` wakes the bar from idle OLED dimming on any touch.
 
 ### 4.2 `TouchBarWidget` Protocol & `WidgetRegistry`
@@ -220,12 +220,12 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 
 ---
 
-## 7.5 External IPC & `tbc` CLI (`IPCProtocol.swift`, `IPCTelemetryStore.swift`, `IPCServer.swift`, `cli/main.swift`)
+## 7.5 External IPC & `ribbon` CLI (`IPCProtocol.swift`, `IPCTelemetryStore.swift`, `IPCServer.swift`, `cli/main.swift`)
 
-* **Transport:** Event-driven `AF_UNIX` `SOCK_STREAM` server (`DispatchSource.makeReadSource`, zero idle CPU) bound at `/tmp/touchbar-canvas-<uid>.sock` (overridable via `TBC_SOCKET`) with `0600` permissions, 64 KiB per-request limit, and clean `unlink` on shutdown.
+* **Transport:** Event-driven `AF_UNIX` `SOCK_STREAM` server (`DispatchSource.makeReadSource`, zero idle CPU) bound at `/tmp/ribbon-<uid>.sock` (overridable via `RIBBON_SOCKET`) with `0600` permissions, 64 KiB per-request limit, and clean `unlink` on shutdown.
 * **NDJSON Protocol:** Single-line JSON `IPCRequest` → `IPCResponse` supporting `ping`, `status`, `listStates`, `setState`, `clearManual`, `toggleNative`, `reload`, `openSettings`, `pushTelemetry`, and `clearTelemetry`.
-* **Push Telemetry (`"source": "ipc"`):** `IPCTelemetryStore` holds pushed `TelemetryPayload` entries in memory by `key`, immediately delivers cached values on widget `mount()`, skips redundant redraws on identical payload bytes, and restores placeholders on `clearTelemetry`.
-* **Companion `tbc` CLI:** Compiled alongside `TouchBarCanvas.app` into `Contents/MacOS/tbc` using only `IPCProtocol.swift` + `cli/main.swift` (zero AppKit dependency), with optional `/usr/local/bin/tbc` or `~/.local/bin/tbc` symlink via `./scripts/install.sh --install-cli`. See [examples/tbc-integrations.md](examples/tbc-integrations.md) for tmux, Neovim, AI agent, and Raycast recipes.
+* **Push Telemetry (`"source": "ipc"`):** `IPCTelemetryStore` holds pushed `TelemetryPayload` entries in memory by `key`, immediately delivers cached values on widget `mount()`, skips redundant redraws on identical payload values, and restores placeholders on `clearTelemetry`.
+* **Companion `ribbon` CLI:** Compiled alongside `Ribbon.app` into `Contents/MacOS/ribbon-cli` using only `IPCProtocol.swift` + `cli/main.swift` (zero AppKit dependency), with optional `/usr/local/bin/ribbon` or `~/.local/bin/ribbon` symlink via `./scripts/install.sh --install-cli`. See [examples/ribbon-integrations.md](examples/ribbon-integrations.md) for tmux, Neovim, AI agent, and Raycast recipes.
 
 ---
 
@@ -248,7 +248,7 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 - [x] **Pass 3 (Phase 3):** Enforced `-swift-version 6` strict concurrency in `build.sh` & `test.sh` (`@MainActor PrivateTB`); fixed `toggleNative()` from app-rule `native`, `TelemetryWidget` identical-bytes rewrite staleness refresh, and `ActionRunner.runShell` stdio/`PATH` hygiene; extracted `ScreenshotOverlayMonitor.swift`; added `.gitignore` and untracked `build/`; expanded `scripts/test.sh` across `ConfigStore`, `StateManager`, `TelemetryWidget`, and `FileWatcher`.
 - [x] **Pass 4:** Added native SwiftUI **Settings…** & Visual Layout Editor (`SettingsWindowController`, `SettingsModel`, 4 modular tabs), `SMAppService` Launch at Login (`LaunchAtLogin.swift`), metadata-driven `WidgetCatalog.swift`, generalized `ConfigStore.save(_:)` / debounced `applyAndScheduleSave` / `AppConfig` mutation helpers, and Pass 4 unit checks in `scripts/test.sh`.
 - [x] **Pass 5:** Fixed HID-aware idle-dim wake loop and clean Control Strip tray teardown; added universal timer coalescing (`timer.tolerance`), minute-aligned `ClockWidget`, event-driven `BatteryPowerSourceMonitor` (IOKit), pause-aware `PolledLevelService` with `BrightnessService` display ID caching, zero-resident-polling `ScreenshotOverlayMonitor`, `TelemetryWidget` command-mode byte-diffing, Settings UI `NSConvolutionOverride1` corner-radius respect, and modular `app/Tests/` suite.
-- [x] **Pass 6:** Added local Unix domain socket IPC server (`IPCProtocol`, `IPCServer`, `IPCRouter`), in-memory push telemetry (`IPCTelemetryStore` + `telemetry` `"source": "ipc"` mode), zero-dependency `tbc` CLI (`cli/main.swift`), `--install-cli` symlink support, `examples/tbc-integrations.md`, and `IPCTests` unit/e2e test suite.
+- [x] **Pass 6:** Added local Unix domain socket IPC server (`IPCProtocol`, `IPCServer`, `IPCRouter`), in-memory push telemetry (`IPCTelemetryStore` + `telemetry` `"source": "ipc"` mode), zero-dependency `ribbon` CLI (`cli/main.swift`), `--install-cli` symlink support, `examples/ribbon-integrations.md`, and `IPCTests` unit/e2e test suite.
 - [x] **Pass 7:** Shipped five rich daily-driver widgets (`audioOutput`, `micMute`, `nowPlaying`, `pomodoro`, `appDock`) backed by event-driven/lifecycle-safe services (`AudioDeviceService`, `PomodoroService`, `NowPlayingService`); overhauled the default `controls` ("Quick Tools") tab; registered all 5 widgets in `WidgetCatalog` with OLED layout previews; added zero-dependency telemetry provider scripts (`examples/git-status.sh`, `examples/system-stats.sh`, `examples/claude-code-hook.sh`) and `Pass7Tests`.
 
 ---
@@ -259,12 +259,12 @@ Shared services owned by `TouchBarHost` and injected via `WidgetContext`:
 All four planned post-v1.1 passes have now shipped (v1.4.0):
 * **Pass 4 (shipped):** In-App Settings, Launch at Login & Visual Layout Editor.
 * **Pass 5 (shipped):** Power, Optimization, Hygiene & Settings Compositor Corner Respect.
-* **Pass 6 (shipped):** External IPC & CLI (`tbc`).
+* **Pass 6 (shipped):** External IPC & CLI (`ribbon`).
 * **Pass 7 (shipped):** Rich Daily-Driver Widgets (`audioOutput`, `micMute`, `nowPlaying`, `pomodoro`, `appDock`), `controls` Quick Tools overhaul, and zero-dependency telemetry scripts.
 
 ### Product Positioning & Differentiation (vs. MTMR)
 * Core differentiators vs. **MTMR** (*My TouchBar My Rules*), which covers JSON-configured Touch Bar presets and AppleScript/shell widgets:
   * **Modern Swift 6 / macOS 13+ native foundation & zero-dependency build** (vs. legacy Objective-C/Swift 4 codebases that break on modern macOS).
   * **First-class visual layout editor + live OLED preview** (no hand-editing raw JSON required for daily users).
-  * **Push-based live IPC (`tbc`) & file-watched telemetry** (event-driven state & meter updates for AI coding agents, tmux, Neovim, Raycast—instead of polling-heavy shell scripts).
+  * **Push-based live IPC (`ribbon`) & file-watched telemetry** (event-driven state & meter updates for AI coding agents, tmux, Neovim, Raycast—instead of polling-heavy shell scripts).
   * **OLED burn-in protection, zero-flash Route B state switching, and native screenshot-overlay yielding** out of the box.

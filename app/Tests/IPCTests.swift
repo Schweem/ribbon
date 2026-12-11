@@ -13,14 +13,14 @@ enum IPCTests {
     private static func testIPCProtocol() {
         let fallback = IPCConstants.defaultSocketPath(environment: [:])
         TestRunner.check(
-            fallback == "/tmp/touchbar-canvas-\(getuid()).sock",
-            "defaultSocketPath falls back to /tmp/touchbar-canvas-<uid>.sock"
+            fallback == "/tmp/ribbon-\(getuid()).sock",
+            "defaultSocketPath falls back to /tmp/ribbon-<uid>.sock"
         )
 
-        let overridden = IPCConstants.defaultSocketPath(environment: ["TBC_SOCKET": "/tmp/custom-tbc.sock"])
-        TestRunner.check(overridden == "/tmp/custom-tbc.sock", "defaultSocketPath respects TBC_SOCKET")
+        let overridden = IPCConstants.defaultSocketPath(environment: ["RIBBON_SOCKET": "/tmp/custom-ribbon.sock"])
+        TestRunner.check(overridden == "/tmp/custom-ribbon.sock", "defaultSocketPath respects RIBBON_SOCKET")
 
-        let tildeOverridden = IPCConstants.defaultSocketPath(environment: ["TBC_SOCKET": "~/custom.sock"])
+        let tildeOverridden = IPCConstants.defaultSocketPath(environment: ["RIBBON_SOCKET": "~/custom.sock"])
         TestRunner.check(!tildeOverridden.hasPrefix("~"), "defaultSocketPath expands tilde")
 
         let payload = TelemetryPayload(
@@ -221,7 +221,7 @@ enum IPCTests {
             let router = IPCRouter(configStore: store, stateManager: sm, host: host)
 
             let shortID = String(UUID().uuidString.prefix(8))
-            let sockPath = "/tmp/tbc-test-\(shortID).sock"
+            let sockPath = "/tmp/ribbon-test-\(shortID).sock"
             TestRunner.check(sockPath.utf8.count < 100, "test socket path is well under 104-byte sun_path limit")
 
             let server = IPCServer(socketPath: sockPath, router: router)

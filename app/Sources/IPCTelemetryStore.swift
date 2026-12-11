@@ -1,4 +1,4 @@
-// In-memory pub/sub telemetry store for push-based updates delivered over local IPC (`tbc push`).
+// In-memory pub/sub telemetry store for push-based updates delivered over local IPC (`ribbon push`).
 
 import Foundation
 

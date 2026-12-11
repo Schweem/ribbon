@@ -13,13 +13,13 @@ for arg in "$@"; do
 done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$ROOT/build/TouchBarCanvas.app"
+APP="$ROOT/build/Ribbon.app"
 MIN_MACOS="13.0"
-MODULE_CACHE="${TMPDIR:-/tmp}/touchbar-canvas-swift-module-cache"
+MODULE_CACHE="${TMPDIR:-/tmp}/ribbon-swift-module-cache"
 
 SWIFT_MAJOR="$(swiftc --version 2>/dev/null | sed -nE 's/.*Apple Swift version ([0-9]+)\..*/\1/p' | head -n 1 || true)"
 if [ -n "$SWIFT_MAJOR" ] && [ "$SWIFT_MAJOR" -lt 6 ]; then
-  echo "Error: TouchBar Canvas requires Swift 6+ (Xcode 16+ / Command Line Tools 16+), found Swift $SWIFT_MAJOR." >&2
+  echo "Error: Ribbon requires Swift 6+ (Xcode 16+ / Command Line Tools 16+), found Swift $SWIFT_MAJOR." >&2
   exit 1
 fi
 
@@ -40,20 +40,20 @@ compile_for_arch() {
 }
 
 if [ "$UNIVERSAL" -eq 1 ]; then
-  TMP_DIR="$(mktemp -d /tmp/tbc-universal.XXXXXX)"
+  TMP_DIR="$(mktemp -d /tmp/ribbon-universal.XXXXXX)"
   trap 'rm -rf "$TMP_DIR"' EXIT
-  compile_for_arch "arm64" "$TMP_DIR/TouchBarCanvas-arm64" "$TMP_DIR/tbc-arm64"
-  compile_for_arch "x86_64" "$TMP_DIR/TouchBarCanvas-x86_64" "$TMP_DIR/tbc-x86_64"
-  lipo -create "$TMP_DIR/TouchBarCanvas-arm64" "$TMP_DIR/TouchBarCanvas-x86_64" -output "$APP/Contents/MacOS/TouchBarCanvas"
-  lipo -create "$TMP_DIR/tbc-arm64" "$TMP_DIR/tbc-x86_64" -output "$APP/Contents/MacOS/tbc"
+  compile_for_arch "arm64" "$TMP_DIR/Ribbon-arm64" "$TMP_DIR/ribbon-cli-arm64"
+  compile_for_arch "x86_64" "$TMP_DIR/Ribbon-x86_64" "$TMP_DIR/ribbon-cli-x86_64"
+  lipo -create "$TMP_DIR/Ribbon-arm64" "$TMP_DIR/Ribbon-x86_64" -output "$APP/Contents/MacOS/Ribbon"
+  lipo -create "$TMP_DIR/ribbon-cli-arm64" "$TMP_DIR/ribbon-cli-x86_64" -output "$APP/Contents/MacOS/ribbon-cli"
 else
   ARCH="$(uname -m)"
-  compile_for_arch "$ARCH" "$APP/Contents/MacOS/TouchBarCanvas" "$APP/Contents/MacOS/tbc"
+  compile_for_arch "$ARCH" "$APP/Contents/MacOS/Ribbon" "$APP/Contents/MacOS/ribbon-cli"
 fi
 
-SIGN_ID="${TBC_SIGN_IDENTITY:-}"
+SIGN_ID="${RIBBON_SIGN_IDENTITY:-${TBC_SIGN_IDENTITY:-}}"
 if [ -z "$SIGN_ID" ]; then
-  FOUND_ID="$(security find-identity -v -p codesigning 2>/dev/null | grep -i '"TouchBar Canvas Dev"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+  FOUND_ID="$(security find-identity -v -p codesigning 2>/dev/null | grep -iE '"(Ribbon|TouchBar Canvas) Dev"' | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' || true)"
   if [ -n "$FOUND_ID" ]; then
     SIGN_ID="$FOUND_ID"
   else
@@ -61,7 +61,7 @@ if [ -z "$SIGN_ID" ]; then
   fi
 fi
 
-codesign --force --sign "$SIGN_ID" "$APP/Contents/MacOS/tbc" >/dev/null
+codesign --force --sign "$SIGN_ID" "$APP/Contents/MacOS/ribbon-cli" >/dev/null
 codesign --force --sign "$SIGN_ID" "$APP" >/dev/null
 
 echo "Signed with: $SIGN_ID"

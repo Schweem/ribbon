@@ -23,14 +23,14 @@ final class ConfigStore {
     init(configURL: URL? = nil) {
         if let configURL {
             self.configURL = configURL
-        } else if let envPath = ProcessInfo.processInfo.environment["TBC_CONFIG"], !envPath.isEmpty {
+        } else if let envPath = ProcessInfo.processInfo.environment["RIBBON_CONFIG"], !envPath.isEmpty {
             let expanded = (envPath as NSString).expandingTildeInPath
             self.configURL = URL(fileURLWithPath: expanded)
         } else {
             let home = FileManager.default.homeDirectoryForCurrentUser
             self.configURL = home
                 .appendingPathComponent(".config", isDirectory: true)
-                .appendingPathComponent("touchbar-canvas", isDirectory: true)
+                .appendingPathComponent("ribbon", isDirectory: true)
                 .appendingPathComponent("config.json", isDirectory: false)
         }
 

@@ -283,7 +283,7 @@ struct SettingsLayoutTab: View {
                 .foregroundStyle(.secondary)
             Text("Native (Stock) Touch Bar State")
                 .font(.headline)
-            Text("When this state is active, TouchBar Canvas dismisses its custom bar and hands control back to macOS stock Touch Bar and Control Strip.")
+            Text("When this state is active, Ribbon dismisses its custom bar and hands control back to macOS stock Touch Bar and Control Strip.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

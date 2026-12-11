@@ -55,14 +55,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        newWindow.title = "TouchBar Canvas Settings"
+        newWindow.title = "Ribbon Settings"
         newWindow.isReleasedWhenClosed = false
         newWindow.hidesOnDeactivate = false
         newWindow.contentViewController = hostingController
         newWindow.contentMinSize = minSize
         newWindow.delegate = self
 
-        if !newWindow.setFrameUsingName("TouchBarCanvasSettings") {
+        if !newWindow.setFrameUsingName("RibbonSettings") {
             newWindow.setContentSize(defaultSize)
             newWindow.center()
         } else {
@@ -74,7 +74,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 ))
             }
         }
-        newWindow.setFrameAutosaveName("TouchBarCanvasSettings")
+        newWindow.setFrameAutosaveName("RibbonSettings")
 
         self.window = newWindow
         NSApp.setActivationPolicy(.regular)
@@ -112,7 +112,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Quit TouchBar Canvas", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Ribbon", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 

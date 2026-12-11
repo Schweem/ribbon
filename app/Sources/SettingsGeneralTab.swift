@@ -16,7 +16,7 @@ struct SettingsGeneralTab: View {
         Form {
             Section("Startup") {
                 Toggle(
-                    "Launch TouchBar Canvas at Login",
+                    "Launch Ribbon at Login",
                     isOn: Binding(
                         get: { model.launchAtLoginStatus == .enabled },
                         set: { model.setLaunchAtLogin($0) }
@@ -123,7 +123,7 @@ struct SettingsGeneralTab: View {
                             .foregroundStyle(.secondary)
 
                         if model.isAdHocSigned {
-                            Text("This build is ad-hoc signed, so rebuilding changes its signature. If TouchBar Canvas already appears enabled in System Settings, remove it (–) and re-add it, or sign with a \"TouchBar Canvas Dev\" certificate.")
+                            Text("This build is ad-hoc signed, so rebuilding changes its signature. If Ribbon already appears enabled in System Settings, remove it (–) and re-add it, or sign with a \"Ribbon Dev\" certificate.")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         }

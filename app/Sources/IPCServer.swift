@@ -1,4 +1,4 @@
-// Local Unix domain socket IPC server and command router for TouchBar Canvas.
+// Local Unix domain socket IPC server and command router for Ribbon.
 // Event-driven via DispatchSourceRead (zero idle CPU) with 0600 socket permissions.
 
 import ApplicationServices
@@ -141,8 +141,8 @@ final class IPCServer {
     private let router: IPCRouter
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
-    private let ioQueue = DispatchQueue(label: "io.github.schweem.touchbarcanvas.ipc", qos: .userInitiated)
-    private let clientQueue = DispatchQueue(label: "io.github.schweem.touchbarcanvas.ipc.client", qos: .userInitiated, attributes: .concurrent)
+    private let ioQueue = DispatchQueue(label: "io.github.schweem.ribbon.ipc", qos: .userInitiated)
+    private let clientQueue = DispatchQueue(label: "io.github.schweem.ribbon.ipc.client", qos: .userInitiated, attributes: .concurrent)
 
     init(socketPath: String, router: IPCRouter) {
         self.socketPath = socketPath

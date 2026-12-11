@@ -28,28 +28,29 @@ if [ ! -w "$DEST_DIR" ]; then
   DEST_DIR="$HOME/Applications"
   mkdir -p "$DEST_DIR"
 fi
-DEST_APP="$DEST_DIR/TouchBarCanvas.app"
+DEST_APP="$DEST_DIR/Ribbon.app"
 
+pkill -x Ribbon 2>/dev/null || true
 pkill -x TouchBarCanvas 2>/dev/null || true
 for _ in $(seq 1 20); do
-  pgrep -x TouchBarCanvas >/dev/null 2>&1 || break
+  pgrep -x Ribbon >/dev/null 2>&1 || break
   sleep 0.1
 done
 
 rm -rf "$DEST_APP"
-cp -R "$ROOT/build/TouchBarCanvas.app" "$DEST_APP"
+cp -R "$ROOT/build/Ribbon.app" "$DEST_APP"
 echo "Installed: $DEST_APP"
 
-CLI_SRC="$DEST_APP/Contents/MacOS/tbc"
+CLI_SRC="$DEST_APP/Contents/MacOS/ribbon-cli"
 CLI_BIN_DIR="/usr/local/bin"
 if [ ! -w "$CLI_BIN_DIR" ]; then
   CLI_BIN_DIR="$HOME/.local/bin"
 fi
-CLI_LINK="$CLI_BIN_DIR/tbc"
+CLI_LINK="$CLI_BIN_DIR/ribbon"
 
 SHOULD_LINK_CLI=$INSTALL_CLI
 if [ "$SHOULD_LINK_CLI" -eq 0 ] && [ -t 0 ]; then
-  printf "Symlink 'tbc' CLI to %s? [y/N] " "$CLI_LINK"
+  printf "Symlink 'ribbon' CLI to %s? [y/N] " "$CLI_LINK"
   read -r REPLY
   case "$REPLY" in
     [yY]|[yY][eE][sS]) SHOULD_LINK_CLI=1 ;;
@@ -61,7 +62,7 @@ if [ "$SHOULD_LINK_CLI" -eq 1 ]; then
   echo "Linked CLI: $CLI_LINK -> $CLI_SRC"
   case ":$PATH:" in
     *":$CLI_BIN_DIR:"*) ;;
-    *) echo "Note: $CLI_BIN_DIR is not on your PATH. Add it to your shell profile to run 'tbc' directly." ;;
+    *) echo "Note: $CLI_BIN_DIR is not on your PATH. Add it to your shell profile to run 'ribbon' directly." ;;
   esac
 else
   echo "Tip: symlink the CLI anytime with: ln -sf \"$CLI_SRC\" \"$CLI_LINK\""

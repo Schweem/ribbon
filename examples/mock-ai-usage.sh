@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-CACHE_DIR="${HOME}/.cache/touchbar-canvas"
+CACHE_DIR="${HOME}/.cache/ribbon"
 OUT_FILE="${CACHE_DIR}/ai-usage.json"
 TMP_FILE="${OUT_FILE}.tmp.$$"
 

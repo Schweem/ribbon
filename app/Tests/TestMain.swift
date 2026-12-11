@@ -4,8 +4,8 @@ import Foundation
 @MainActor
 struct TestMain {
     static func main() throws {
-        guard let rootPath = ProcessInfo.processInfo.environment["TBC_ROOT"] else {
-            fputs("FAIL: TBC_ROOT environment variable is not set\n", stderr)
+        guard let rootPath = ProcessInfo.processInfo.environment["RIBBON_ROOT"] else {
+            fputs("FAIL: RIBBON_ROOT environment variable is not set\n", stderr)
             exit(1)
         }
         let repoRoot = URL(fileURLWithPath: rootPath)
@@ -31,6 +31,6 @@ struct TestMain {
         try Pass7Tests.run(repoRoot: repoRoot)
         print("[PASS] Pass7Tests")
 
-        print("All TouchBar Canvas unit checks passed.")
+        print("All Ribbon unit checks passed.")
     }
 }

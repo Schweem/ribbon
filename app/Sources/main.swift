@@ -17,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var didStart = false
     private var didTeardown = false
 
-    private static let openSettingsNotification = Notification.Name("io.github.schweem.touchbarcanvas.openSettings")
+    private static let openSettingsNotification = Notification.Name("io.github.schweem.ribbon.openSettings")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     userInfo: nil,
                     deliverImmediately: true
                 )
-                fputs("TouchBarCanvas is already running; opening Settings.\n", stderr)
+                fputs("Ribbon is already running; opening Settings.\n", stderr)
                 NSApp.terminate(nil)
                 return
             }
@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Touch Bar Not Available"
-            alert.informativeText = "TouchBar Canvas requires a MacBook Pro with a Touch Bar (DFRFoundation API is not available on this Mac)."
+            alert.informativeText = "Ribbon requires a MacBook Pro with a Touch Bar (DFRFoundation API is not available on this Mac)."
             alert.addButton(withTitle: "Quit")
             alert.runModal()
             NSApp.terminate(nil)
@@ -148,11 +148,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.imagePosition = .imageOnly
         statusItem.button?.title = ""
         if configStore.lastError != nil || configStore.lastWarning != nil {
-            statusItem.button?.toolTip = "TouchBar Canvas (Config Issue)"
+            statusItem.button?.toolTip = "Ribbon (Config Issue)"
         } else if host.kbBrightnessService.hasBlockedAttempt {
-            statusItem.button?.toolTip = "TouchBar Canvas — Keyboard Backlight Blocked by Ambient Light"
+            statusItem.button?.toolTip = "Ribbon — Keyboard Backlight Blocked by Ambient Light"
         } else {
-            statusItem.button?.toolTip = "TouchBar Canvas — \(activeName)"
+            statusItem.button?.toolTip = "Ribbon — \(activeName)"
         }
     }
 
@@ -163,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let headerItem = NSMenuItem()
         let headerView = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 22))
-        let headerLabel = NSTextField(labelWithString: "TouchBar Canvas")
+        let headerLabel = NSTextField(labelWithString: "Ribbon")
         headerLabel.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         headerLabel.textColor = .labelColor
         headerLabel.translatesAutoresizingMaskIntoConstraints = false

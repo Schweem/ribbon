@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Zero-dependency Git repository status telemetry provider for TouchBar Canvas.
+# Zero-dependency Git repository status telemetry provider for Ribbon.
 # Usage: ./examples/git-status.sh [repo_path]
 
 TARGET_DIR="${1:-$PWD}"

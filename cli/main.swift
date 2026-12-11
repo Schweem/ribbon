@@ -1,4 +1,4 @@
-// Companion `tbc` CLI for controlling TouchBar Canvas over its local Unix domain socket.
+// Companion `ribbon` CLI for controlling Ribbon over its local Unix domain socket.
 // Compiled alongside app/Sources/IPCProtocol.swift with zero AppKit or third-party dependencies.
 
 import Darwin
@@ -50,7 +50,7 @@ private struct IPCClient {
             let err = errno
             if err == ENOENT || err == ECONNREFUSED {
                 throw CLIError.runtime(
-                    "TouchBar Canvas is not running (could not connect to \(socketPath)). Launch TouchBarCanvas.app first."
+                    "Ribbon is not running (could not connect to \(socketPath)). Launch Ribbon.app first."
                 )
             }
             throw CLIError.runtime("Failed to connect to \(socketPath): \(String(cString: strerror(err)))")
@@ -102,7 +102,7 @@ private struct IPCClient {
         }
 
         guard !responseData.isEmpty else {
-            throw CLIError.runtime("Empty response from TouchBar Canvas")
+            throw CLIError.runtime("Empty response from Ribbon")
         }
         do {
             return try JSONDecoder().decode(IPCResponse.self, from: responseData)
@@ -114,19 +114,19 @@ private struct IPCClient {
 
 private func printUsage() {
     let text = """
-    tbc \(IPCConstants.cliVersion) — TouchBar Canvas CLI
+    ribbon \(IPCConstants.cliVersion) — Ribbon CLI
 
     Usage:
-      tbc [global options] <command> [args]
+      ribbon [global options] <command> [args]
 
     Global Options:
-      --socket <path>     Override Unix socket path (default: $TBC_SOCKET or /tmp/touchbar-canvas-<uid>.sock)
+      --socket <path>     Override Unix socket path (default: $RIBBON_SOCKET or /tmp/ribbon-<uid>.sock)
       --json              Output raw JSON (for scripting / jq)
       -h, --help          Show this help
       --version           Show CLI version
 
     Commands:
-      ping                                    Verify TouchBar Canvas is running
+      ping                                    Verify Ribbon is running
       status                                  Show active state, layer, config path, and telemetry keys
       states                                  List configured states
       state <id|auto>                         Switch to state <id> or clear manual override with 'auto'
@@ -174,7 +174,7 @@ private func readStdinPayload() throws -> TelemetryPayload {
 
 private func parsePushCommand(args: [String], jsonOutput: inout Bool, socketPath: inout String) throws -> IPCRequest {
     guard let key = args.first, !key.hasPrefix("-") else {
-        throw CLIError.usage("Usage: tbc push <key> [--json '<json>' | --stdin | --label ... --value ...]")
+        throw CLIError.usage("Usage: ribbon push <key> [--json '<json>' | --stdin | --label ... --value ...]")
     }
 
     var rawJSON: String?
@@ -204,7 +204,7 @@ private func parsePushCommand(args: [String], jsonOutput: inout Bool, socketPath
         case "--socket":
             socketPath = (try requireValue("--socket") as NSString).expandingTildeInPath
         case "--json":
-            // In `tbc push`, `--json '<payload>'` supplies the TelemetryPayload JSON if followed by a non-flag argument.
+            // In `ribbon push`, `--json '<payload>'` supplies the TelemetryPayload JSON if followed by a non-flag argument.
             if i + 1 < args.count && !args[i + 1].hasPrefix("-") {
                 rawJSON = try requireValue("--json")
             } else {
@@ -291,7 +291,7 @@ private func printPrettyJSON<T: Encodable>(_ value: T) {
 }
 
 private func printHumanStatus(_ s: IPCStatusData) {
-    print("TouchBar Canvas \(s.version)")
+    print("Ribbon \(s.version)")
     print("  Active state:   \(s.effectiveState) (layer: \(s.activeLayer))")
     print("  Default state:  \(s.defaultState)")
     if let manual = s.manualState {
@@ -357,7 +357,7 @@ private func runCLI() throws {
             printUsage()
             return
         case "--version":
-            print("tbc \(IPCConstants.cliVersion)")
+            print("ribbon \(IPCConstants.cliVersion)")
             return
         case "--json":
             jsonOutput = true
@@ -389,7 +389,7 @@ private func runCLI() throws {
         request = IPCRequest(cmd: "listStates")
     case "state":
         guard let target = rest.first, !target.isEmpty else {
-            throw CLIError.usage("Usage: tbc state <id|auto>")
+            throw CLIError.usage("Usage: ribbon state <id|auto>")
         }
         if target == "auto" {
             request = IPCRequest(cmd: "clearManual")
@@ -406,11 +406,11 @@ private func runCLI() throws {
         request = try parsePushCommand(args: rest, jsonOutput: &jsonOutput, socketPath: &socketPath)
     case "clear":
         guard let key = rest.first, !key.isEmpty else {
-            throw CLIError.usage("Usage: tbc clear <key>")
+            throw CLIError.usage("Usage: ribbon clear <key>")
         }
         request = IPCRequest(cmd: "clearTelemetry", key: key)
     default:
-        throw CLIError.usage("Unknown command '\(subcommand)'. Run 'tbc --help' for usage.")
+        throw CLIError.usage("Unknown command '\(subcommand)'. Run 'ribbon --help' for usage.")
     }
 
     let client = IPCClient(socketPath: socketPath)

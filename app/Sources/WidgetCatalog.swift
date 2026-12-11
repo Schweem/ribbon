@@ -755,7 +755,7 @@ enum WidgetCatalog {
                     kind: .enumeration(options: [
                         WidgetEnumOption(value: "file", label: "Watched JSON File"),
                         WidgetEnumOption(value: "command", label: "Shell Command"),
-                        WidgetEnumOption(value: "ipc", label: "IPC Push (tbc)"),
+                        WidgetEnumOption(value: "ipc", label: "IPC Push (ribbon)"),
                     ]),
                     defaultValue: .string("file")
                 ),
@@ -764,7 +764,7 @@ enum WidgetCatalog {
                     label: "IPC Key",
                     kind: .string(placeholder: "claude"),
                     defaultValue: nil,
-                    help: "Channel key for tbc push <key> when source is 'ipc'."
+                    help: "Channel key for ribbon push <key> when source is 'ipc'."
                 ),
                 WidgetOptionSpec(
                     key: "path",

@@ -1,5 +1,5 @@
 // Generates app/Resources/AppIcon.icns via CoreGraphics + iconutil.
-// Usage: swift -module-cache-path "${TMPDIR:-/tmp}/touchbar-canvas-swift-module-cache" scripts/generate-icon.swift
+// Usage: swift -module-cache-path "${TMPDIR:-/tmp}/ribbon-swift-module-cache" scripts/generate-icon.swift
 
 import AppKit
 
@@ -97,7 +97,7 @@ func renderIcon(pixelSize: Int) -> NSBitmapImageRep {
 }
 
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-let iconsetDir = "/tmp/TouchBarCanvasAppIcon.iconset"
+let iconsetDir = "/tmp/RibbonAppIcon.iconset"
 let outIcns = root.appendingPathComponent("app/Resources/AppIcon.icns").path
 let fm = FileManager.default
 

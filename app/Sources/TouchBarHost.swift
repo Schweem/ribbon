@@ -23,8 +23,8 @@ enum IdleDimDecision: Equatable, Sendable {
 
 @MainActor
 final class TouchBarHost: NSObject, NSTouchBarDelegate {
-    static let trayId = "io.github.schweem.touchbarcanvas.tray"
-    private static let rootItemId = NSTouchBarItem.Identifier("io.github.schweem.touchbarcanvas.root")
+    static let trayId = "io.github.schweem.ribbon.tray"
+    private static let rootItemId = NSTouchBarItem.Identifier("io.github.schweem.ribbon.root")
 
     static func nextIdleDimDecision(
         timeout: TimeInterval,
